@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+import { redactSecrets, toolResult } from "../../src/util/output.js";
+
+describe("PocketBase tool output", () => {
+  it("redacts nested credentials without changing ordinary fields", () => {
+    expect(redactSecrets({
+      title: "A post",
+      oauth2: { clientSecret: "hidden" },
+      smtp: { password: "hidden" },
+      tokenKey: "hidden",
+    })).toEqual({
+      title: "A post",
+      oauth2: { clientSecret: "[REDACTED]" },
+      smtp: "[REDACTED]",
+      tokenKey: "[REDACTED]",
+    });
+  });
+
+  it("trims oversized list results and reports how to continue", () => {
+    const result = toolResult("Loaded page", {
+      page: 2,
+      items: Array.from({ length: 10 }, (_, index) => ({ id: String(index), body: "x".repeat(10_000) })),
+    });
+
+    expect(result.structuredContent.truncated).toBe(true);
+    expect(result.structuredContent.truncationNotice).toContain("request page 3");
+    expect(JSON.stringify(result.structuredContent).length + result.content[0].text.length)
+      .toBeLessThanOrEqual(50_000);
+  });
+
+  it("omits a single oversized item rather than emitting malformed partial data", () => {
+    const result = toolResult("Loaded record", { body: "x".repeat(60_000) });
+
+    expect(result.structuredContent.data).toBeNull();
+    expect(result.structuredContent.truncationNotice).toContain("Use the fields option");
+    expect(result.content[0].text).toContain("END UNTRUSTED POCKETBASE DATA");
+  });
+});

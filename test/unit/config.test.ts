@@ -1,0 +1,76 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { loadConfig } from "../../src/config.js";
+
+const tempDirectories: string[] = [];
+
+afterEach(() => {
+  for (const directory of tempDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+describe("loadConfig", () => {
+  it("uses safe defaults and keeps core enabled", () => {
+    const config = loadConfig({});
+
+    expect(config.instances.default).toEqual({
+      url: "http://127.0.0.1:8090",
+      mode: "readonly",
+    });
+    expect(config.toolsets).toEqual(["core", "schema", "records"]);
+  });
+
+  it("rejects mixed or incomplete authentication credentials", () => {
+    expect(() => loadConfig({ PB_TOKEN: "static-token", PB_EMAIL: "admin@example.invalid", PB_PASSWORD: "password" }))
+      .toThrow("Set either PB_TOKEN or PB_EMAIL/PB_PASSWORD, not both");
+    expect(() => loadConfig({ PB_EMAIL: "admin@example.invalid" }))
+      .toThrow("Set both PB_EMAIL and PB_PASSWORD");
+  });
+
+  it("rejects URLs that could expose embedded credentials in health output", () => {
+    expect(() => loadConfig({ PB_URL: "https://admin:secret@example.invalid" }))
+      .toThrow("without embedded credentials");
+  });
+
+  it("loads named instances without exposing credentials through health configuration", () => {
+    const directory = mkdtempSync(join(tmpdir(), "pocketbase-mcp-config-"));
+    tempDirectories.push(directory);
+    writeFileSync(join(directory, "instances.json"), JSON.stringify({
+      instances: {
+        staging: {
+          url: "https://staging.example.invalid",
+          token: "staging-secret",
+          mode: "readonly",
+        },
+      },
+    }));
+
+    const config = loadConfig({
+      PB_MCP_CONFIG: "instances.json",
+      PB_MCP_TOOLSETS: "records,sql",
+    }, directory);
+
+    expect(config.instances.staging).toEqual({
+      url: "https://staging.example.invalid",
+      token: "staging-secret",
+      mode: "readonly",
+    });
+    expect(config.toolsets).toEqual(["core", "records", "sql"]);
+  });
+
+  it("reserves the default instance for environment configuration", () => {
+    const directory = mkdtempSync(join(tmpdir(), "pocketbase-mcp-config-"));
+    tempDirectories.push(directory);
+    writeFileSync(join(directory, "instances.json"), JSON.stringify({
+      instances: {
+        default: { url: "https://replacement.example.invalid" },
+      },
+    }));
+
+    expect(() => loadConfig({ PB_MCP_CONFIG: "instances.json" }, directory))
+      .toThrow("instances.default: The default instance is configured through environment variables");
+  });
+});

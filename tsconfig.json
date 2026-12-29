@@ -8,8 +8,6 @@
     "types": ["node"],
     "strict": true,
     "verbatimModuleSyntax": true,
-    "erasableSyntaxOnly": true,
-    "rewriteRelativeImportExtensions": true,
     "skipLibCheck": true
   },
   "include": ["src/**/*.ts"]

@@ -1,0 +1,200 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import * as z from "zod/v4";
+
+export const modes = ["readonly", "write", "admin"] as const;
+export const toolsets = [
+  "core",
+  "schema",
+  "records",
+  "auth",
+  "rules",
+  "files",
+  "admin",
+  "sql",
+  "dev",
+] as const;
+
+export type Mode = (typeof modes)[number];
+export type Toolset = (typeof toolsets)[number];
+
+export interface PocketBaseInstance {
+  url: string;
+  mode: Mode;
+  token?: string;
+  email?: string;
+  password?: string;
+}
+
+export interface AppConfig {
+  instances: Record<string, PocketBaseInstance>;
+  toolsets: Toolset[];
+  dataDir?: string;
+  httpToken?: string;
+}
+
+const modeSchema = z.enum(modes);
+const toolsetSchema = z.enum(toolsets);
+const urlSchema = z.string().url().refine((value) => {
+  const parsed = new URL(value);
+  return (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+    !parsed.username &&
+    !parsed.password &&
+    !parsed.search &&
+    !parsed.hash;
+}, "Use an http(s) base URL without embedded credentials, query, or fragment");
+
+const authFields = {
+  token: z.string().min(1).optional(),
+  email: z.string().min(1).optional(),
+  password: z.string().min(1).optional(),
+};
+
+const instanceFileSchema = z.object({
+  url: urlSchema,
+  ...authFields,
+  mode: modeSchema.optional(),
+}).strict().superRefine((instance, context) => {
+  if ((instance.email && !instance.password) || (!instance.email && instance.password)) {
+    context.addIssue({
+      code: "custom",
+      message: "Set both email and password",
+      path: ["email"],
+    });
+  }
+  if (instance.token && (instance.email || instance.password)) {
+    context.addIssue({
+      code: "custom",
+      message: "Set either token or email/password, not both",
+      path: ["token"],
+    });
+  }
+});
+
+const instancesSchema = z.record(z.string(), instanceFileSchema).superRefine((instances, context) => {
+  for (const name of Object.keys(instances)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(name)) {
+      context.addIssue({
+        code: "custom",
+        message: "Instance names must use letters, numbers, underscores, or hyphens",
+        path: [name],
+      });
+    } else if (name === "default") {
+      context.addIssue({
+        code: "custom",
+        message: "The default instance is configured through environment variables",
+        path: [name],
+      });
+    }
+  }
+  if (Object.keys(instances).length === 0) {
+    context.addIssue({
+      code: "custom",
+      message: "At least one named instance is required",
+    });
+  }
+});
+
+const configFileSchema = z.object({ instances: instancesSchema }).strict();
+
+const environmentSchema = z.object({
+  PB_URL: urlSchema.default("http://127.0.0.1:8090"),
+  PB_TOKEN: z.string().min(1).optional(),
+  PB_EMAIL: z.string().min(1).optional(),
+  PB_PASSWORD: z.string().min(1).optional(),
+  PB_MCP_MODE: modeSchema.default("readonly"),
+  PB_MCP_TOOLSETS: z.string().default("core,schema,records"),
+  PB_MCP_CONFIG: z.string().optional(),
+  PB_MCP_DATA_DIR: z.string().min(1).optional(),
+  PB_MCP_HTTP_TOKEN: z.string().min(1).optional(),
+}).superRefine((env, context) => {
+  if ((env.PB_EMAIL && !env.PB_PASSWORD) || (!env.PB_EMAIL && env.PB_PASSWORD)) {
+    context.addIssue({
+      code: "custom",
+      message: "Set both PB_EMAIL and PB_PASSWORD",
+      path: ["PB_EMAIL"],
+    });
+  }
+  if (env.PB_TOKEN && (env.PB_EMAIL || env.PB_PASSWORD)) {
+    context.addIssue({
+      code: "custom",
+      message: "Set either PB_TOKEN or PB_EMAIL/PB_PASSWORD, not both",
+      path: ["PB_TOKEN"],
+    });
+  }
+});
+
+function validationMessage(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => `${issue.path.join(".") || "configuration"}: ${issue.message}`)
+    .join("; ");
+}
+
+function parseToolsets(raw: string): Toolset[] {
+  const requested = raw.trim() === "all" ? [...toolsets] : raw.split(",").map((item) => item.trim());
+  const parsed = z.array(toolsetSchema).parse(requested);
+  return [...new Set<Toolset>(["core", ...parsed])];
+}
+
+export function loadConfig(
+  env: Record<string, string | undefined> = process.env,
+  workingDirectory = process.cwd(),
+): AppConfig {
+  const parsedEnv = environmentSchema.safeParse(env);
+  if (!parsedEnv.success) {
+    throw new Error(`Invalid PocketBase MCP environment: ${validationMessage(parsedEnv.error)}`);
+  }
+
+  const values = parsedEnv.data;
+  let fileInstances: Record<string, z.output<typeof instanceFileSchema>> = {};
+  if (values.PB_MCP_CONFIG) {
+    const configPath = resolve(workingDirectory, values.PB_MCP_CONFIG);
+    try {
+      fileInstances = configFileSchema.parse(
+        JSON.parse(readFileSync(configPath, "utf8")),
+      ).instances;
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        throw new Error(`Invalid config file ${configPath}: ${validationMessage(error)}`);
+      }
+      throw new Error(
+        `Unable to read PocketBase MCP config file ${configPath}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  const instances: AppConfig["instances"] = {
+    default: {
+      url: values.PB_URL,
+      mode: values.PB_MCP_MODE,
+      ...(values.PB_TOKEN ? { token: values.PB_TOKEN } : {}),
+      ...(values.PB_EMAIL ? { email: values.PB_EMAIL } : {}),
+      ...(values.PB_PASSWORD ? { password: values.PB_PASSWORD } : {}),
+    },
+  };
+  for (const [name, instance] of Object.entries(fileInstances)) {
+    instances[name] = {
+      ...instance,
+      mode: instance.mode ?? values.PB_MCP_MODE,
+    };
+  }
+
+  let enabledToolsets: Toolset[];
+  try {
+    enabledToolsets = parseToolsets(values.PB_MCP_TOOLSETS);
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      throw new Error(`Invalid PB_MCP_TOOLSETS: ${validationMessage(error)}`);
+    }
+    throw error;
+  }
+
+  return {
+    instances,
+    toolsets: enabledToolsets,
+    ...(values.PB_MCP_DATA_DIR ? { dataDir: resolve(workingDirectory, values.PB_MCP_DATA_DIR) } : {}),
+    ...(values.PB_MCP_HTTP_TOKEN ? { httpToken: values.PB_MCP_HTTP_TOKEN } : {}),
+  };
+}
