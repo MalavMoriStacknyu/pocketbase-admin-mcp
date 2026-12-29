@@ -1,8 +1,8 @@
 # PocketBase MCP
 
 An MCP server for inspecting and operating PocketBase. This build completes M0
-through M2: readonly health, schema, and record inspection, plus guarded record
-writes. Schema and administrative mutations remain withheld.
+through M3: readonly health, schema, and record inspection; guarded record
+writes; and guarded schema mutations.
 
 ## Requirements
 
@@ -120,6 +120,25 @@ separate writes. A batch that exceeds PocketBase's configured limit is rejected
 to preserve atomicity; delete batches contain only deletes so their cascade
 preview remains accurate. Enable batch support in PocketBase settings before
 using this tool.
+
+## Schema tools (M3)
+
+Schema mutation tools require `PB_MCP_MODE=admin` and the `schema` toolset:
+
+- Collection: `pb_collection_create`, `pb_collection_update`,
+  `pb_collection_delete`, `pb_collection_truncate`
+- Fields: `pb_field_add`, `pb_field_update`, `pb_field_remove`
+- Indexes: `pb_index_add`, `pb_index_remove`
+- Views and schema: `pb_view_preview`, `pb_schema_export`,
+  `pb_schema_diff`, `pb_schema_import`
+
+All schema mutations accept `dry_run`. Collection and field updates preserve
+existing field IDs; replacing a collection's `fields` array drops fields omitted
+from the replacement. Field removal, field type changes, collection deletion,
+truncation, index removal, and schema import with `deleteMissing` require
+confirmation and preview loss counts. Automatic backups default to enabled for
+destructive schema operations and can be explicitly disabled with
+`create_backup:false`.
 
 ## Tests
 

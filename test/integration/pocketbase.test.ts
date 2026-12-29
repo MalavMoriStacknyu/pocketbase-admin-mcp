@@ -25,6 +25,7 @@ let recordId: string;
 let pocketBaseProcess: ChildProcess;
 let client: Client;
 let writeClient: Client | undefined;
+let schemaClient: Client | undefined;
 let serverStderr = "";
 
 function releasePlatform(): { os: string; arch: string } {
@@ -214,6 +215,7 @@ describe("PocketBase MCP stdio integration", () => {
   afterAll(async () => {
     if (client) await client.close();
     if (writeClient) await writeClient.close();
+    if (schemaClient) await schemaClient.close();
     if (pocketBaseProcess && pocketBaseProcess.exitCode === null) {
       pocketBaseProcess.kill("SIGTERM");
       await Promise.race([
@@ -627,5 +629,257 @@ describe("PocketBase MCP stdio integration", () => {
     expect(audit).not.toContain("audit-secret-value");
 
     await seedClient.settings.update({ batch: batchSettings });
+  });
+
+  it("provides admin-only schema writes with dry runs, confirmations, and data-safe field edits", async () => {
+    const seedClient = new PocketBase(baseUrl);
+    await seedClient.collection("_superusers").authWithPassword(adminEmail, adminPassword);
+
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+    for (const key of ["PB_TOKEN", "PB_MCP_CONFIG", "PB_MCP_DATA_DIR", "PB_MCP_HTTP_TOKEN"]) {
+      delete env[key];
+    }
+    env.PB_URL = baseUrl;
+    env.PB_EMAIL = adminEmail;
+    env.PB_PASSWORD = adminPassword;
+    env.PB_MCP_MODE = "admin";
+    env.PB_MCP_TOOLSETS = "core,schema,records";
+    env.PB_MCP_STATE_DIR = join(tempDirectory, "schema-state");
+    env.PB_MCP_CONFIRMATION_SECRET = "schema-confirmation-secret-123456";
+
+    schemaClient = new Client({ name: "pocketbase-mcp-schema-integration", version: "1.0.0" });
+    await schemaClient.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("dist/index.js")],
+      env,
+    }));
+
+    const { tools } = await schemaClient.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
+      "pb_collection_create",
+      "pb_collection_update",
+      "pb_collection_delete",
+      "pb_collection_truncate",
+      "pb_field_add",
+      "pb_field_update",
+      "pb_field_remove",
+      "pb_index_add",
+      "pb_index_remove",
+      "pb_view_preview",
+      "pb_schema_export",
+      "pb_schema_diff",
+      "pb_schema_import",
+    ]));
+
+    const dryCreate = await schemaClient.callTool({
+      name: "pb_collection_create",
+      arguments: {
+        name: "mcp_m3_posts",
+        type: "base",
+        fields: [{ name: "title", type: "text", required: true }],
+        dry_run: true,
+      },
+    });
+    expect(dryCreate.isError).not.toBe(true);
+    await expect(seedClient.collections.getOne("mcp_m3_posts")).rejects.toMatchObject({ status: 404 });
+
+    const created = await schemaClient.callTool({
+      name: "pb_collection_create",
+      arguments: {
+        name: "mcp_m3_posts",
+        type: "base",
+        fields: [{ name: "title", type: "text", required: true }],
+      },
+    });
+    expect(created.isError, JSON.stringify(created)).not.toBe(true);
+    let collection = await seedClient.collections.getOne("mcp_m3_posts");
+    expect(collection.fields.map((field) => field.name)).toEqual(
+      expect.arrayContaining(["title", "created", "updated"]),
+    );
+
+    const fieldAdd = await schemaClient.callTool({
+      name: "pb_field_add",
+      arguments: {
+        collection: "mcp_m3_posts",
+        field: { name: "slug", type: "text", required: false },
+      },
+    });
+    expect(fieldAdd.isError).not.toBe(true);
+
+    const record = await seedClient.collection("mcp_m3_posts").create({
+      title: "Preserve this value",
+      slug: "preserve-this-value",
+    });
+
+    collection = await seedClient.collections.getOne("mcp_m3_posts");
+    const titleField = collection.fields.find((field) => field.name === "title");
+    expect(titleField).toBeTruthy();
+    const rename = await schemaClient.callTool({
+      name: "pb_field_update",
+      arguments: {
+        collection: "mcp_m3_posts",
+        field: titleField!.id,
+        data: { name: "heading" },
+      },
+    });
+    expect(rename.isError).not.toBe(true);
+    const renamedRecord = await seedClient.collection("mcp_m3_posts").getOne(record.id);
+    expect(renamedRecord.heading).toBe("Preserve this value");
+
+    collection = await seedClient.collections.getOne("mcp_m3_posts");
+    const headingField = collection.fields.find((field) => field.name === "heading");
+    const removePreview = await schemaClient.callTool({
+      name: "pb_field_remove",
+      arguments: {
+        collection: "mcp_m3_posts",
+        field: headingField!.id,
+        create_backup: false,
+      },
+    });
+    expect(removePreview.isError).not.toBe(true);
+    const removeData = (removePreview.structuredContent as {
+      data: { confirm_token: string; recordCount: number };
+    }).data;
+    expect(removeData.recordCount).toBe(1);
+    expect(removeData.confirm_token).toBeTruthy();
+
+    const wrongRemove = await schemaClient.callTool({
+      name: "pb_field_remove",
+      arguments: {
+        collection: "mcp_m3_posts",
+        field: "slug",
+        confirm_token: removeData.confirm_token,
+        create_backup: false,
+      },
+    });
+    expect(wrongRemove.isError).toBe(true);
+    expect(wrongRemove.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("does not match"),
+    });
+
+    const removed = await schemaClient.callTool({
+      name: "pb_field_remove",
+      arguments: {
+        collection: "mcp_m3_posts",
+        field: headingField!.id,
+        confirm_token: removeData.confirm_token,
+        create_backup: false,
+      },
+    });
+    expect(removed.isError).not.toBe(true);
+    collection = await seedClient.collections.getOne("mcp_m3_posts");
+    expect(collection.fields.map((field) => field.name)).not.toContain("heading");
+
+    const exported = await schemaClient.callTool({
+      name: "pb_schema_export",
+      arguments: {},
+    });
+    expect(exported.isError).not.toBe(true);
+    expect((exported.structuredContent as { data: unknown[] }).data)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "mcp_m3_posts" }),
+      ]));
+
+    const diff = await schemaClient.callTool({
+      name: "pb_schema_diff",
+      arguments: {},
+    });
+    expect(diff.isError).not.toBe(true);
+    expect(diff.structuredContent).toMatchObject({
+      data: { create: [], delete: [], change: [] },
+    });
+
+    const viewPreview = await schemaClient.callTool({
+      name: "pb_view_preview",
+      arguments: { query: "SELECT id, slug FROM mcp_m3_posts LIMIT 5" },
+    });
+    expect(viewPreview.isError).not.toBe(true);
+
+    const indexSql = "CREATE INDEX idx_mcp_m3_posts_slug ON mcp_m3_posts (slug)";
+    const indexAdded = await schemaClient.callTool({
+      name: "pb_index_add",
+      arguments: { collection: "mcp_m3_posts", index: indexSql },
+    });
+    expect(indexAdded.isError).not.toBe(true);
+
+    const indexPreview = await schemaClient.callTool({
+      name: "pb_index_remove",
+      arguments: {
+        collection: "mcp_m3_posts",
+        index: "idx_mcp_m3_posts_slug",
+        create_backup: false,
+      },
+    });
+    expect(indexPreview.isError).not.toBe(true);
+    const indexData = (indexPreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data;
+    expect(indexData.confirm_token).toBeTruthy();
+    const indexRemoved = await schemaClient.callTool({
+      name: "pb_index_remove",
+      arguments: {
+        collection: "mcp_m3_posts",
+        index: "idx_mcp_m3_posts_slug",
+        confirm_token: indexData.confirm_token,
+        create_backup: false,
+      },
+    });
+    expect(indexRemoved.isError).not.toBe(true);
+
+    const importPreview = await schemaClient.callTool({
+      name: "pb_schema_import",
+      arguments: {
+        collections: [{
+          name: "mcp_m3_imported",
+          type: "base",
+          fields: [],
+        }],
+        deleteMissing: false,
+        dry_run: true,
+      },
+    });
+    expect(importPreview.isError).not.toBe(true);
+
+    const truncatePreview = await schemaClient.callTool({
+      name: "pb_collection_truncate",
+      arguments: { collection: "mcp_m3_posts", create_backup: false },
+    });
+    expect(truncatePreview.isError).not.toBe(true);
+    const truncateData = (truncatePreview.structuredContent as {
+      data: { confirm_token: string; recordCount: number };
+    }).data;
+    expect(truncateData.recordCount).toBe(1);
+    const truncated = await schemaClient.callTool({
+      name: "pb_collection_truncate",
+      arguments: {
+        collection: "mcp_m3_posts",
+        confirm_token: truncateData.confirm_token,
+        create_backup: false,
+      },
+    });
+    expect(truncated.isError).not.toBe(true);
+    expect((await seedClient.collection("mcp_m3_posts").getList(1, 1)).totalItems).toBe(0);
+
+    const deletePreview = await schemaClient.callTool({
+      name: "pb_collection_delete",
+      arguments: { collection: "mcp_m3_posts", create_backup: false },
+    });
+    expect(deletePreview.isError).not.toBe(true);
+    const deleteData = (deletePreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data;
+    const deleted = await schemaClient.callTool({
+      name: "pb_collection_delete",
+      arguments: {
+        collection: "mcp_m3_posts",
+        confirm_token: deleteData.confirm_token,
+        create_backup: false,
+      },
+    });
+    expect(deleted.isError).not.toBe(true);
+    await expect(seedClient.collections.getOne("mcp_m3_posts")).rejects.toMatchObject({ status: 404 });
   });
 });

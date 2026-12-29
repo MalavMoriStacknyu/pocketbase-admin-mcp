@@ -1,6 +1,6 @@
 # Implementation decisions
 
-- Follow the supplied milestone order. M0-M2 are complete; schema and administrative mutation toolsets remain intentionally unregistered.
+- Follow the supplied milestone order. M0-M3 are complete; auth/rules/files and administrative toolsets remain intentionally unregistered.
 - Use `@modelcontextprotocol/server` 2.6.0 and `@modelcontextprotocol/client` 2.6.0, using the official v2 `serveStdio` entry point and Zod 4 object schemas.
 - Use PocketBase JS SDK 0.29.0 and support PocketBase server 0.43.3+. The integration test downloads the server release from `ganigeorgiev.com`, verifies the official `checksums.txt` SHA-256 entry, then provisions a disposable superuser before starting `serve`.
 - Keep `default` configured from environment variables and add named instances from `PB_MCP_CONFIG`; instance secrets are never included in health output.
@@ -11,6 +11,9 @@
 - Delete previews enumerate PocketBase relation fields with `cascadeDelete`, count attached file references, and recompute impact immediately before execution. They fail closed above 10,000 affected records. The cascade direction and API behavior are exercised against PocketBase v0.43.3.
 - The batch tool reads live batch settings and refuses when disabled or over `batch.maxRequests`. It does not split a requested atomic batch into multiple transactions; delete batches are delete-only to keep their previews accurate.
 - PocketBase v0.43.3 returns relation metadata such as `collectionId` directly on each field, so `pb_overview` reads that property rather than a legacy nested `options` object.
+- M3 schema tools require admin mode and recheck the selected instance mode. Collection creation normalizes text fields and explicitly adds `created`/`updated` autodate fields for base collections.
+- Collection and field updates preserve existing field IDs. Replacing a collection fields array is treated as a field-removal operation and requires confirmation. Field type changes require confirmation; renames retain the existing ID and data.
+- Destructive M3 operations use the same durable HMAC confirmation mechanism as M2 and default to an automatic PocketBase backup. Field removal, collection truncation/deletion, index removal, and `deleteMissing` schema imports expose preview counts before execution.
 
 ## Verified sources
 
