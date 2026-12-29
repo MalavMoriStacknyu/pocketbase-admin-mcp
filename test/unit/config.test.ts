@@ -73,4 +73,20 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ PB_MCP_CONFIG: "instances.json" }, directory))
       .toThrow("instances.default: The default instance is configured through environment variables");
   });
+
+  it("validates HTTP transport settings and requires a bearer token", () => {
+    expect(() => loadConfig({ PB_MCP_TRANSPORT: "http" }))
+      .toThrow("PB_MCP_HTTP_TOKEN is required");
+    expect(loadConfig({
+      PB_MCP_TRANSPORT: "http",
+      PB_MCP_HTTP_TOKEN: "http-secret",
+      PB_MCP_HTTP_HOST: "127.0.0.1",
+      PB_MCP_HTTP_PORT: "8091",
+    })).toMatchObject({
+      httpToken: "http-secret",
+      httpHost: "127.0.0.1",
+      httpPort: 8091,
+      transport: "http",
+    });
+  });
 });

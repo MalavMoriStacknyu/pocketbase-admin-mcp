@@ -1,6 +1,6 @@
 # Implementation decisions
 
-- Follow the supplied milestone order. M0-M5 are complete; later dev/transport, resources, prompts, and release tooling remain intentionally unregistered.
+- Follow the supplied milestone order. M0-M6 are complete; M7 packaging/release tooling remains.
 - Use `@modelcontextprotocol/server` 2.6.0 and `@modelcontextprotocol/client` 2.6.0, using the official v2 `serveStdio` entry point and Zod 4 object schemas.
 - Use PocketBase JS SDK 0.29.0 and support PocketBase server 0.43.3+. The integration test downloads the server release from `ganigeorgiev.com`, verifies the official `checksums.txt` SHA-256 entry, then provisions a disposable superuser before starting `serve`.
 - Keep `default` configured from environment variables and add named instances from `PB_MCP_CONFIG`; instance secrets are never included in health output.
@@ -20,6 +20,8 @@
 - M5 admin tools require admin mode. The raw SQL tool is registered only when the separate `sql` toolset is enabled and every SQL call requires confirmation of the full query.
 - M5 backup names follow PocketBase v0.43.3's server validation: lowercase alphanumeric characters, `_`, or `-`, ending in `.zip`, at most 150 characters. Backup downloads/uploads stay inside `PB_MCP_DATA_DIR`; restore is confirmed and waits for server health.
 - M5 restore integration is skipped on Windows as allowed by the build spec; backup create/list/download/delete is cross-platform.
+- M6 dev tools write only inside `PB_MCP_DATA_DIR`, resolve symlinks, and refuse existing migrations/hooks without confirmation. Types, snippets, docs search, resources, and prompts use live or bundled version-stamped information.
+- M6 HTTP uses the official MCP 2026-era createMcpHandler and Node adapter, binds localhost only, requires a bearer token, and validates Host/Origin headers. Stdio remains the default transport.
 
 ## Verified sources
 

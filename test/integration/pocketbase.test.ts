@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { Client } from "@modelcontextprotocol/client";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { unzipSync } from "fflate";
 import PocketBase from "pocketbase";
@@ -28,6 +28,8 @@ let writeClient: Client | undefined;
 let schemaClient: Client | undefined;
 let m4Client: Client | undefined;
 let m5Client: Client | undefined;
+let m6Client: Client | undefined;
+let httpProcess: ChildProcess | undefined;
 let serverStderr = "";
 
 function releasePlatform(): { os: string; arch: string } {
@@ -220,6 +222,14 @@ describe("PocketBase MCP stdio integration", () => {
     if (schemaClient) await schemaClient.close();
     if (m4Client) await m4Client.close();
     if (m5Client) await m5Client.close();
+    if (m6Client) await m6Client.close();
+    if (httpProcess && httpProcess.exitCode === null) {
+      httpProcess.kill("SIGTERM");
+      await Promise.race([
+        once(httpProcess, "exit"),
+        new Promise((resolveDelay) => setTimeout(resolveDelay, 5_000)),
+      ]);
+    }
     if (pocketBaseProcess && pocketBaseProcess.exitCode === null) {
       pocketBaseProcess.kill("SIGTERM");
       await Promise.race([
@@ -1300,5 +1310,132 @@ describe("PocketBase MCP stdio integration", () => {
       arguments: { key: backupKey!, confirm_token: deleteToken },
     });
     expect(deleted.isError).not.toBe(true);
+  });
+
+  it("provides M6 dev tools, resources, prompts, and authenticated HTTP transport", async () => {
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+    for (const key of ["PB_TOKEN", "PB_MCP_CONFIG", "PB_MCP_DATA_DIR", "PB_MCP_HTTP_TOKEN", "PB_MCP_TRANSPORT"]) {
+      delete env[key];
+    }
+    const devDirectory = join(tempDirectory, "m6");
+    await mkdir(devDirectory);
+    env.PB_URL = baseUrl;
+    env.PB_EMAIL = adminEmail;
+    env.PB_PASSWORD = adminPassword;
+    env.PB_MCP_MODE = "admin";
+    env.PB_MCP_TOOLSETS = "core,schema,records,auth,rules,files,admin,sql,dev";
+    env.PB_MCP_STATE_DIR = join(tempDirectory, "m6-state");
+    env.PB_MCP_DATA_DIR = devDirectory;
+    env.PB_MCP_CONFIRMATION_SECRET = "m6-confirmation-secret-123456789";
+
+    m6Client = new Client({ name: "pocketbase-mcp-m6-integration", version: "1.0.0" });
+    await m6Client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("dist/index.js")],
+      env,
+    }));
+
+    const { tools } = await m6Client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
+      "pb_types_generate",
+      "pb_migration_create",
+      "pb_hook_scaffold",
+      "pb_client_snippet",
+      "pb_docs_search",
+    ]));
+
+    const prompts = await m6Client.listPrompts();
+    expect(prompts.prompts.map((prompt) => prompt.name)).toEqual(expect.arrayContaining([
+      "design_schema",
+      "security_review",
+      "debug_api_error",
+      "write_migration",
+      "optimize_query",
+    ]));
+
+    const resources = await m6Client.listResources();
+    expect(resources.resources.map((resource) => resource.name)).toEqual(
+      expect.arrayContaining(["PocketBase filter syntax"]),
+    );
+    const filterGuide = await m6Client.readResource({
+      uri: "pocketbase://guides/filter-syntax",
+    });
+    expect(JSON.stringify(filterGuide.contents)).toContain("placeholder");
+
+    const types = await m6Client.callTool({
+      name: "pb_types_generate",
+      arguments: { outputPath: "pocketbase-types.ts" },
+    });
+    expect(types.isError).not.toBe(true);
+    expect(readFileSync(join(devDirectory, "pocketbase-types.ts"), "utf8"))
+      .toContain("export interface");
+
+    const snippet = await m6Client.callTool({
+      name: "pb_client_snippet",
+      arguments: { collection: "mcp_test_posts", operation: "list", fields: "id,title" },
+    });
+    expect(snippet.isError).not.toBe(true);
+    expect(JSON.stringify(snippet.structuredContent)).toContain("PocketBase");
+
+    const httpPort = await new Promise<number>((resolvePort, rejectPort) => {
+      const probe = createServer();
+      probe.once("error", rejectPort);
+      probe.listen(0, "127.0.0.1", () => {
+        const address = probe.address();
+        if (!address || typeof address === "string") {
+          rejectPort(new Error("Could not allocate an HTTP test port."));
+          return;
+        }
+        const port = address.port;
+        probe.close((error) => error ? rejectPort(error) : resolvePort(port));
+      });
+    });
+    env.PB_MCP_TRANSPORT = "http";
+    env.PB_MCP_HTTP_HOST = "127.0.0.1";
+    env.PB_MCP_HTTP_PORT = String(httpPort);
+    env.PB_MCP_HTTP_TOKEN = "m6-http-bearer-secret";
+
+    httpProcess = spawn(process.execPath, [resolve("dist/index.js")], {
+      env,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let httpStderr = "";
+    httpProcess.stderr?.setEncoding("utf8");
+    httpProcess.stderr?.on("data", (chunk: string) => {
+      httpStderr = (httpStderr + chunk).slice(-4000);
+    });
+
+    const httpUrl = new URL(`http://127.0.0.1:${httpPort}/mcp`);
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      try {
+        const response = await fetch(httpUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "unauthenticated-probe",
+            method: "ping",
+          }),
+        });
+        if (response.status === 401) break;
+      } catch {
+        // HTTP server is still starting.
+      }
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+    }
+
+    const httpClient = new Client({ name: "pocketbase-mcp-http-integration", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(httpUrl, {
+      requestInit: {
+        headers: { authorization: "Bearer m6-http-bearer-secret" },
+      },
+    });
+    await httpClient.connect(transport);
+    const httpTools = await httpClient.listTools();
+    expect(httpTools.tools.map((tool) => tool.name)).toContain("pb_health");
+    await httpClient.close();
   });
 });

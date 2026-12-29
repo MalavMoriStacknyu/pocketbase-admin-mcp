@@ -7,6 +7,8 @@ import { registerRecordWriteTools } from "./tools/record-writes.js";
 import { registerSchemaWriteTools } from "./tools/schema-writes.js";
 import { registerAuthRulesFileTools } from "./tools/auth-rules-files.js";
 import { registerAdminTools } from "./tools/admin-m5.js";
+import { registerDevTools } from "./tools/dev-m6.js";
+import { registerM6Extras } from "./m6.js";
 import { toolOutputSchema, toolResult } from "./util/output.js";
 
 const healthOutputSchema = z.object({
@@ -370,5 +372,7 @@ export function createServer(config: AppConfig): McpServer {
   registerSchemaWriteTools(server, config, clients);
   registerAuthRulesFileTools(server, config, clients);
   registerAdminTools(server, config, clients);
+  registerDevTools(server, config, clients);
+  registerM6Extras(server, config, clients);
   return server;
 }

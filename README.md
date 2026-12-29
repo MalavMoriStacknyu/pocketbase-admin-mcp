@@ -178,6 +178,31 @@ are confirmation-gated. SQL previews include the complete query and do not
 treat a `SELECT` prefix as authorization. Backup files are restricted to
 `PB_MCP_DATA_DIR`; restore waits briefly for PocketBase health to recover.
 
+## Dev tools, resources, prompts, and HTTP (M6)
+
+Enable the `dev` toolset for `pb_types_generate`, `pb_migration_create`,
+`pb_hook_scaffold`, `pb_client_snippet`, and `pb_docs_search`. Dev file writes
+stay inside `PB_MCP_DATA_DIR`; existing migration and hook files require
+confirmation to overwrite.
+
+MCP resources expose live instance schema, collection, rules, and filter syntax
+data. Prompts provide schema, security, debugging, migration, and query
+workflows.
+
+Streamable HTTP is optional:
+
+```sh
+PB_MCP_TRANSPORT=http \
+PB_MCP_HTTP_HOST=127.0.0.1 \
+PB_MCP_HTTP_PORT=8080 \
+PB_MCP_HTTP_TOKEN='replace-with-a-long-random-secret' \
+npm start
+```
+
+The HTTP endpoint is `http://127.0.0.1:8080/mcp`. Host and Origin headers are
+restricted to localhost names, and every request requires
+`Authorization: Bearer <PB_MCP_HTTP_TOKEN>`. Stdio remains the default.
+
 ## Tests
 
 ```sh

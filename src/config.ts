@@ -15,9 +15,11 @@ export const toolsets = [
   "sql",
   "dev",
 ] as const;
+export const transports = ["stdio", "http"] as const;
 
 export type Mode = (typeof modes)[number];
 export type Toolset = (typeof toolsets)[number];
+export type Transport = (typeof transports)[number];
 
 export interface PocketBaseInstance {
   url: string;
@@ -34,6 +36,9 @@ export interface AppConfig {
   stateDir: string;
   confirmationSecret?: string;
   httpToken?: string;
+  httpHost: string;
+  httpPort: number;
+  transport: Transport;
 }
 
 const modeSchema = z.enum(modes);
@@ -112,7 +117,17 @@ const environmentSchema = z.object({
   PB_MCP_STATE_DIR: z.string().min(1).optional(),
   PB_MCP_CONFIRMATION_SECRET: z.string().min(32).optional(),
   PB_MCP_HTTP_TOKEN: z.string().min(1).optional(),
+  PB_MCP_HTTP_HOST: z.string().min(1).default("127.0.0.1"),
+  PB_MCP_HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(8080),
+  PB_MCP_TRANSPORT: z.enum(transports).default("stdio"),
 }).superRefine((env, context) => {
+  if (env.PB_MCP_TRANSPORT === "http" && !env.PB_MCP_HTTP_TOKEN) {
+    context.addIssue({
+      code: "custom",
+      message: "PB_MCP_HTTP_TOKEN is required for HTTP transport",
+      path: ["PB_MCP_HTTP_TOKEN"],
+    });
+  }
   if ((env.PB_EMAIL && !env.PB_PASSWORD) || (!env.PB_EMAIL && env.PB_PASSWORD)) {
     context.addIssue({
       code: "custom",
@@ -208,5 +223,8 @@ export function loadConfig(
       ? { confirmationSecret: values.PB_MCP_CONFIRMATION_SECRET }
       : {}),
     ...(values.PB_MCP_HTTP_TOKEN ? { httpToken: values.PB_MCP_HTTP_TOKEN } : {}),
+    httpHost: values.PB_MCP_HTTP_HOST,
+    httpPort: values.PB_MCP_HTTP_PORT,
+    transport: values.PB_MCP_TRANSPORT,
   };
 }
