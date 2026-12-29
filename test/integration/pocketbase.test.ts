@@ -27,6 +27,7 @@ let client: Client;
 let writeClient: Client | undefined;
 let schemaClient: Client | undefined;
 let m4Client: Client | undefined;
+let m5Client: Client | undefined;
 let serverStderr = "";
 
 function releasePlatform(): { os: string; arch: string } {
@@ -218,6 +219,7 @@ describe("PocketBase MCP stdio integration", () => {
     if (writeClient) await writeClient.close();
     if (schemaClient) await schemaClient.close();
     if (m4Client) await m4Client.close();
+    if (m5Client) await m5Client.close();
     if (pocketBaseProcess && pocketBaseProcess.exitCode === null) {
       pocketBaseProcess.kill("SIGTERM");
       await Promise.race([
@@ -1124,5 +1126,179 @@ describe("PocketBase MCP stdio integration", () => {
       },
     });
     expect(removed.isError).not.toBe(true);
+  });
+
+  it("provides admin settings, logs, crons, SQL, and backup operations", async () => {
+    const seedClient = new PocketBase(baseUrl);
+    await seedClient.collection("_superusers").authWithPassword(adminEmail, adminPassword);
+
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+    for (const key of ["PB_TOKEN", "PB_MCP_CONFIG", "PB_MCP_DATA_DIR", "PB_MCP_HTTP_TOKEN"]) {
+      delete env[key];
+    }
+    const allowedDirectory = join(tempDirectory, "m5");
+    await mkdir(allowedDirectory);
+    env.PB_URL = baseUrl;
+    env.PB_EMAIL = adminEmail;
+    env.PB_PASSWORD = adminPassword;
+    env.PB_MCP_MODE = "admin";
+    env.PB_MCP_TOOLSETS = "core,schema,records,auth,rules,files,admin,sql";
+    env.PB_MCP_STATE_DIR = join(tempDirectory, "m5-state");
+    env.PB_MCP_DATA_DIR = allowedDirectory;
+    env.PB_MCP_CONFIRMATION_SECRET = "m5-confirmation-secret-123456789";
+
+    m5Client = new Client({ name: "pocketbase-mcp-m5-integration", version: "1.0.0" });
+    await m5Client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("dist/index.js")],
+      env,
+    }));
+
+    const { tools } = await m5Client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
+      "pb_settings_get",
+      "pb_settings_update",
+      "pb_settings_test_email",
+      "pb_settings_test_s3",
+      "pb_logs_list",
+      "pb_log_get",
+      "pb_logs_stats",
+      "pb_logs_truncate",
+      "pb_crons_list",
+      "pb_cron_run",
+      "pb_sql_query",
+      "pb_backups_list",
+      "pb_backup_create",
+      "pb_backup_download",
+      "pb_backup_upload",
+      "pb_backup_restore",
+      "pb_backup_delete",
+    ]));
+
+    const settings = await m5Client.callTool({
+      name: "pb_settings_get",
+      arguments: {},
+    });
+    expect(settings.isError).not.toBe(true);
+    expect(settings.structuredContent).toMatchObject({
+      data: expect.objectContaining({ batch: expect.any(Object) }),
+    });
+
+    const logs = await m5Client.callTool({
+      name: "pb_logs_list",
+      arguments: { page: 1, perPage: 10 },
+    });
+    expect(logs.isError).not.toBe(true);
+
+    const stats = await m5Client.callTool({
+      name: "pb_logs_stats",
+      arguments: {},
+    });
+    expect(stats.isError).not.toBe(true);
+
+    const crons = await m5Client.callTool({
+      name: "pb_crons_list",
+      arguments: {},
+    });
+    expect(crons.isError).not.toBe(true);
+
+    const sqlPreview = await m5Client.callTool({
+      name: "pb_sql_query",
+      arguments: { query: "SELECT id FROM mcp_test_posts LIMIT 1" },
+    });
+    expect(sqlPreview.isError).not.toBe(true);
+    const sqlToken = (sqlPreview.structuredContent as {
+      data: { confirm_token: string; query: string };
+    }).data;
+    expect(sqlToken.query).toBe("SELECT id FROM mcp_test_posts LIMIT 1");
+    const sqlResult = await m5Client.callTool({
+      name: "pb_sql_query",
+      arguments: {
+        query: "SELECT id FROM mcp_test_posts LIMIT 1",
+        confirm_token: sqlToken.confirm_token,
+      },
+    });
+    expect(sqlResult.isError).not.toBe(true);
+
+    const logTruncatePreview = await m5Client.callTool({
+      name: "pb_logs_truncate",
+      arguments: {},
+    });
+    expect(logTruncatePreview.isError).not.toBe(true);
+    const logToken = (logTruncatePreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    const logTruncated = await m5Client.callTool({
+      name: "pb_logs_truncate",
+      arguments: { confirm_token: logToken },
+    });
+    expect(logTruncated.isError).not.toBe(true);
+
+    const backupBasename = `mcp_m5_${Date.now()}.zip`;
+    const backupCreate = await m5Client.callTool({
+      name: "pb_backup_create",
+      arguments: { basename: backupBasename },
+    });
+    expect(backupCreate.isError, JSON.stringify(backupCreate)).not.toBe(true);
+
+    let backupKey: string | undefined;
+    for (let attempt = 0; attempt < 30 && !backupKey; attempt += 1) {
+      const backupList = await m5Client.callTool({
+        name: "pb_backups_list",
+        arguments: {},
+      });
+      expect(backupList.isError).not.toBe(true);
+      const backups = (backupList.structuredContent as {
+        data: Array<{ key: string }>;
+      }).data;
+      backupKey = backups.find((backup) => backup.key.includes(backupBasename))?.key;
+      if (!backupKey) await new Promise((resolveDelay) => setTimeout(resolveDelay, 300));
+    }
+    expect(backupKey).toBeTruthy();
+
+    const backupDownload = await m5Client.callTool({
+      name: "pb_backup_download",
+      arguments: {
+        key: backupKey!,
+        destinationPath: "roundtrip.zip",
+        overwrite: true,
+      },
+    });
+    expect(backupDownload.isError, JSON.stringify(backupDownload)).not.toBe(true);
+    expect(readFileSync(join(allowedDirectory, "roundtrip.zip")).length).toBeGreaterThan(0);
+
+    if (process.platform !== "win32") {
+      const restorePreview = await m5Client.callTool({
+        name: "pb_backup_restore",
+        arguments: { key: backupKey! },
+      });
+      expect(restorePreview.isError).not.toBe(true);
+      const restoreToken = (restorePreview.structuredContent as {
+        data: { confirm_token: string };
+      }).data.confirm_token;
+      const restored = await m5Client.callTool({
+        name: "pb_backup_restore",
+        arguments: { key: backupKey!, confirm_token: restoreToken },
+      });
+      expect(restored.isError).not.toBe(true);
+
+      await waitForHealth();
+    }
+
+    const deletePreview = await m5Client.callTool({
+      name: "pb_backup_delete",
+      arguments: { key: backupKey! },
+    });
+    expect(deletePreview.isError).not.toBe(true);
+    const deleteToken = (deletePreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    const deleted = await m5Client.callTool({
+      name: "pb_backup_delete",
+      arguments: { key: backupKey!, confirm_token: deleteToken },
+    });
+    expect(deleted.isError).not.toBe(true);
   });
 });

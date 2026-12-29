@@ -1,6 +1,6 @@
 # Implementation decisions
 
-- Follow the supplied milestone order. M0-M4 are complete; administrative SQL/backups and later dev/transport toolsets remain intentionally unregistered.
+- Follow the supplied milestone order. M0-M5 are complete; later dev/transport, resources, prompts, and release tooling remain intentionally unregistered.
 - Use `@modelcontextprotocol/server` 2.6.0 and `@modelcontextprotocol/client` 2.6.0, using the official v2 `serveStdio` entry point and Zod 4 object schemas.
 - Use PocketBase JS SDK 0.29.0 and support PocketBase server 0.43.3+. The integration test downloads the server release from `ganigeorgiev.com`, verifies the official `checksums.txt` SHA-256 entry, then provisions a disposable superuser before starting `serve`.
 - Keep `default` configured from environment variables and add named instances from `PB_MCP_CONFIG`; instance secrets are never included in health output.
@@ -17,6 +17,9 @@
 - M4 auth tools require the auth toolset and respect instance write/admin modes. `_superusers` management and impersonation remain admin-only; impersonation is confirmation-gated and returns a short-lived token from the one tool explicitly allowed to do so.
 - M4 rules tools use live collection definitions. `null` and `""` remain distinct: null is superusers-only and an empty string is public. Rules test uses real requests and reports allow/deny status explicitly.
 - M4 file tools use `PB_MCP_DATA_DIR` as their allowed root, resolving source/destination symlinks and rejecting traversal. File removal is confirmation-gated; protected URLs obtain a temporary PocketBase file token internally.
+- M5 admin tools require admin mode. The raw SQL tool is registered only when the separate `sql` toolset is enabled and every SQL call requires confirmation of the full query.
+- M5 backup names follow PocketBase v0.43.3's server validation: lowercase alphanumeric characters, `_`, or `-`, ending in `.zip`, at most 150 characters. Backup downloads/uploads stay inside `PB_MCP_DATA_DIR`; restore is confirmed and waits for server health.
+- M5 restore integration is skipped on Windows as allowed by the build spec; backup create/list/download/delete is cross-platform.
 
 ## Verified sources
 

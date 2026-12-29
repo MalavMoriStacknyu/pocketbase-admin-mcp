@@ -159,6 +159,25 @@ and traversal outside that directory are rejected. Downloads use exclusive
 creation and do not overwrite existing files. File removal and protected-file
 URL generation use confirmation or internal PocketBase file tokens as applicable.
 
+## Admin tools (M5)
+
+Enable the `admin` toolset for settings, logs, crons, and backups. Enable the
+`sql` toolset separately for `pb_sql_query`.
+
+- Settings: `pb_settings_get`, `pb_settings_update`,
+  `pb_settings_test_email`, `pb_settings_test_s3`
+- Logs: `pb_logs_list`, `pb_log_get`, `pb_logs_stats`, `pb_logs_truncate`
+- Crons: `pb_crons_list`, `pb_cron_run`
+- SQL: `pb_sql_query`
+- Backups: `pb_backups_list`, `pb_backup_create`, `pb_backup_download`,
+  `pb_backup_upload`, `pb_backup_restore`, `pb_backup_delete`
+
+Secret-like settings are redacted and redacted placeholders are rejected on
+updates. Log truncation, SQL execution, backup restore/delete, and backup upload
+are confirmation-gated. SQL previews include the complete query and do not
+treat a `SELECT` prefix as authorization. Backup files are restricted to
+`PB_MCP_DATA_DIR`; restore waits briefly for PocketBase health to recover.
+
 ## Tests
 
 ```sh
