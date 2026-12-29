@@ -43,14 +43,22 @@ export interface AppConfig {
 
 const modeSchema = z.enum(modes);
 const toolsetSchema = z.enum(toolsets);
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized.startsWith("127.");
+}
 const urlSchema = z.string().url().refine((value) => {
   const parsed = new URL(value);
-  return (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+  const protocolAllowed = parsed.protocol === "https:" ||
+    (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname));
+  return protocolAllowed &&
     !parsed.username &&
     !parsed.password &&
     !parsed.search &&
     !parsed.hash;
-}, "Use an http(s) base URL without embedded credentials, query, or fragment");
+}, "Use HTTPS for remote URLs and HTTP only for localhost; do not include embedded credentials, query, or fragment");
 
 const authFields = {
   token: z.string().min(1).optional(),
@@ -126,6 +134,13 @@ const environmentSchema = z.object({
       code: "custom",
       message: "PB_MCP_HTTP_TOKEN is required for HTTP transport",
       path: ["PB_MCP_HTTP_TOKEN"],
+    });
+  }
+  if (!isLoopbackHostname(env.PB_MCP_HTTP_HOST)) {
+    context.addIssue({
+      code: "custom",
+      message: "PB_MCP_HTTP_HOST must be localhost, 127.0.0.1, or ::1",
+      path: ["PB_MCP_HTTP_HOST"],
     });
   }
   if ((env.PB_EMAIL && !env.PB_PASSWORD) || (!env.PB_EMAIL && env.PB_PASSWORD)) {

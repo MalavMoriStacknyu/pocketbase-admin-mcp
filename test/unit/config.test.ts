@@ -32,7 +32,14 @@ describe("loadConfig", () => {
 
   it("rejects URLs that could expose embedded credentials in health output", () => {
     expect(() => loadConfig({ PB_URL: "https://admin:secret@example.invalid" }))
-      .toThrow("without embedded credentials");
+      .toThrow("do not include embedded credentials");
+  });
+
+  it("allows HTTP only for loopback and rejects remote plain HTTP", () => {
+    expect(loadConfig({ PB_URL: "http://127.0.0.1:8090" }).instances.default.url)
+      .toBe("http://127.0.0.1:8090");
+    expect(() => loadConfig({ PB_URL: "http://pocketbase.example.invalid" }))
+      .toThrow("HTTP only for localhost");
   });
 
   it("loads named instances without exposing credentials through health configuration", () => {
@@ -77,6 +84,11 @@ describe("loadConfig", () => {
   it("validates HTTP transport settings and requires a bearer token", () => {
     expect(() => loadConfig({ PB_MCP_TRANSPORT: "http" }))
       .toThrow("PB_MCP_HTTP_TOKEN is required");
+    expect(() => loadConfig({
+      PB_MCP_TRANSPORT: "http",
+      PB_MCP_HTTP_TOKEN: "http-secret",
+      PB_MCP_HTTP_HOST: "0.0.0.0",
+    })).toThrow("PB_MCP_HTTP_HOST must be localhost");
     expect(loadConfig({
       PB_MCP_TRANSPORT: "http",
       PB_MCP_HTTP_TOKEN: "http-secret",

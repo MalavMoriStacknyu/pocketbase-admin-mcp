@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
@@ -125,7 +126,15 @@ async function writeDevFile(
       preview,
     );
   }
-  await writeFile(resolved, contents, { flag: exists ? "w" : "wx" });
+  const flags = exists
+    ? constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW
+    : constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+  const handle = await open(resolved, flags, 0o600);
+  try {
+    await handle.writeFile(contents);
+  } finally {
+    await handle.close();
+  }
   await appendAudit(config.stateDir, {
     instance,
     tool,
@@ -169,12 +178,19 @@ export function registerDevTools(
           lines.push(`export interface ${interfaceName} {`);
           lines.push("  id: string;");
           for (const field of collection.fields as unknown as Array<Record<string, unknown>>) {
-            if (typeof field.name !== "string" || field.name === "id") continue;
+            if (
+              typeof field.name !== "string" ||
+              field.name === "id" ||
+              field.name === "created" ||
+              field.name === "updated"
+            ) continue;
             const optional = field.required === true ? "" : "?";
             lines.push(`  ${JSON.stringify(field.name)}${optional}: ${tsType(field)};`);
           }
-          lines.push("  created: string;");
-          lines.push("  updated: string;");
+          if (collection.type === "base" || collection.type === "auth") {
+            lines.push("  created: string;");
+            lines.push("  updated: string;");
+          }
           lines.push("}");
           lines.push("");
         }
@@ -404,6 +420,7 @@ export function registerDevTools(
           ``,
         ];
         if (operation === "list") {
+          if (filter) lines.splice(3, 0, `const params = { /* values for filter placeholders */ };`);
           lines.push(`await records.getList(1, 30, {`);
           if (filter) lines.push(`  filter: pb.filter(${JSON.stringify(filter)}, params),`);
           if (fields) lines.push(`  fields: ${JSON.stringify(fields)},`);

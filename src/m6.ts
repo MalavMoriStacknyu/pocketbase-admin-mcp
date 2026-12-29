@@ -2,6 +2,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { AppConfig } from "./config.js";
 import { PocketBaseClient } from "./pb/client.js";
+import { redactSecrets } from "./util/output.js";
 
 export function registerM6Extras(
   server: McpServer,
@@ -47,7 +48,7 @@ export function registerM6Extras(
         contents: [{
           uri: uri.href,
           mimeType: "application/json",
-          text: JSON.stringify({ instance: name, collections }, null, 2),
+          text: JSON.stringify(redactSecrets({ instance: name, collections }), null, 2),
         }],
       };
     },
@@ -72,7 +73,7 @@ export function registerM6Extras(
         contents: [{
           uri: uri.href,
           mimeType: "application/json",
-          text: JSON.stringify({ instance, collection }, null, 2),
+          text: JSON.stringify(redactSecrets({ instance, collection }), null, 2),
         }],
       };
     },

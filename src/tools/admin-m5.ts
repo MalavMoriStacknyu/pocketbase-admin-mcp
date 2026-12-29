@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
@@ -114,7 +115,15 @@ async function allowedWrite(
   await mkdir(parent, { recursive: true });
   const realParent = await realpath(parent);
   if (!isWithin(root, realParent)) throw new Error("Destination must resolve inside PB_MCP_DATA_DIR.");
-  await writeFile(resolved, contents, { flag: overwrite ? "w" : "wx" });
+  const flags = overwrite
+    ? constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW
+    : constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+  const handle = await open(resolved, flags, 0o600);
+  try {
+    await handle.writeFile(contents);
+  } finally {
+    await handle.close();
+  }
   return await realpath(resolved);
 }
 
@@ -457,7 +466,10 @@ export function registerAdminTools(
           args,
           preview,
         );
-        return audited(config, client, name, "pb_sql_query", { query }, () =>
+        return audited(config, client, name, "pb_sql_query", {
+          query: "[REDACTED]",
+          queryLength: query.length,
+        }, () =>
           client.pb.sql.run(query));
       } catch (error) {
         return toolError(errorMessage(error));
@@ -546,15 +558,52 @@ export function registerAdminTools(
       inputSchema: z.object({
         instance: instanceInput,
         sourcePath: z.string().min(1).max(4096),
+        dry_run: z.boolean().default(false),
+        confirm_token: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: destructiveAnnotations,
     },
-    async ({ instance, sourcePath }) => {
+    async ({ instance, sourcePath, dry_run, confirm_token }) => {
       try {
         const { name, client } = instanceClient(clients, instance);
         const source = await allowedRead(config, sourcePath);
         const filename = source.resolved.split(/[\\/]/).at(-1) ?? "backup.zip";
+        const backups = await client.read(() => client.pb.backups.getFullList());
+        const preview = {
+          sourcePath: source.resolved,
+          filename,
+          size: source.contents.length,
+          wouldOverwrite: backups.some((backup) => backup.key === filename),
+        };
+        if (dry_run) {
+          return toolResult("Backup upload dry run", { action: "upload", preview, wouldMutate: true });
+        }
+        if (preview.wouldOverwrite) {
+          const args = { sourcePath: source.resolved, filename };
+          if (!confirm_token) {
+            return toolResult("Backup upload preview; call again with confirm_token.", {
+              action: "preview",
+              ...preview,
+              confirm_token: createConfirmation(
+                config.confirmationSecret,
+                name,
+                "pb_backup_upload",
+                args,
+                preview,
+              ),
+            });
+          }
+          await consumeConfirmation(
+            config.stateDir,
+            config.confirmationSecret,
+            confirm_token,
+            name,
+            "pb_backup_upload",
+            args,
+            preview,
+          );
+        }
         const bytes = source.contents.buffer.slice(
           source.contents.byteOffset,
           source.contents.byteOffset + source.contents.byteLength,
@@ -615,15 +664,25 @@ export function registerAdminTools(
         );
         const result = await audited(config, client, name, "pb_backup_restore", args, () =>
           client.pb.backups.restore(key));
+        if ("isError" in result && result.isError) return result;
         const deadline = Date.now() + 30_000;
+        let healthy = false;
         while (Date.now() < deadline) {
           try {
             const health = await client.health();
-            if (health.code === 200) break;
+            if (health.code === 200) {
+              healthy = true;
+              break;
+            }
           } catch {
             // Restore may restart the server.
           }
           await new Promise((resolveDelay) => setTimeout(resolveDelay, 300));
+        }
+        if (!healthy) {
+          return toolError(
+            `Backup restore request succeeded, but PocketBase did not become healthy within 30 seconds. Investigate the server and do not retry restore automatically.`,
+          );
         }
         return result;
       } catch (error) {

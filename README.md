@@ -250,6 +250,10 @@ The HTTP endpoint is `http://127.0.0.1:8080/mcp`. Host and Origin headers are
 restricted to localhost names, and every request requires
 `Authorization: Bearer <PB_MCP_HTTP_TOKEN>`. Stdio remains the default.
 
+Remote PocketBase URLs must use HTTPS. Plain HTTP is accepted only for loopback
+hosts such as `127.0.0.1` and `localhost`. HTTP MCP bindings must also remain
+on loopback; network-interface binding is rejected.
+
 ## Docker
 
 Build and run the server with the HTTP transport:
@@ -260,7 +264,7 @@ docker run --rm \
   -e PB_URL=http://host.docker.internal:8090 \
   -e PB_TOKEN=your-superuser-token \
   -e PB_MCP_TRANSPORT=http \
-  -e PB_MCP_HTTP_HOST=0.0.0.0 \
+  -e PB_MCP_HTTP_HOST=127.0.0.1 \
   -e PB_MCP_HTTP_PORT=8080 \
   -e PB_MCP_HTTP_TOKEN=replace-with-a-long-random-secret \
   -p 127.0.0.1:8080:8080 \

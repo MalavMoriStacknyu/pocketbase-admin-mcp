@@ -336,10 +336,6 @@ export function registerRecordWriteTools(
           request.collection = collection.name;
         }
         const deletes = requests.filter((request) => request.action === "delete");
-        if (deletes.length > 0 && deletes.length !== requests.length) {
-          throw new Error("Delete-containing batches must contain only delete operations so cascade previews stay accurate.");
-        }
-
         const settings = await client.read(() => client.pb.settings.getAll());
         const batchSettings = settings.batch as { enabled?: unknown; maxRequests?: unknown } | undefined;
         if (batchSettings?.enabled !== true) {

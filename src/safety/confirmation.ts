@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, open } from "node:fs/promises";
+import { mkdir, open, readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 const confirmationLifetimeMs = 5 * 60 * 1000;
@@ -117,6 +117,21 @@ export async function consumeConfirmation(
 
   const usedDirectory = join(stateDir, "used-confirmations");
   await mkdir(usedDirectory, { recursive: true, mode: 0o700 });
+  try {
+    const cutoff = Date.now() - 10 * 60 * 1000;
+    for (const name of await readdir(usedDirectory)) {
+      if (!name.endsWith(".used")) continue;
+      const path = join(usedDirectory, name);
+      try {
+        const info = await stat(path);
+        if (info.mtimeMs < cutoff) await unlink(path);
+      } catch {
+        // A concurrent consumer may remove the nonce; it is already unusable.
+      }
+    }
+  } catch {
+    // State cleanup is best-effort and must not bypass the nonce check.
+  }
   try {
     const handle = await open(join(usedDirectory, `${claims.nonce}.used`), "wx", 0o600);
     await handle.close();

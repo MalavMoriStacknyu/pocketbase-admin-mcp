@@ -23,6 +23,8 @@
 - M6 dev tools write only inside `PB_MCP_DATA_DIR`, resolve symlinks, and refuse existing migrations/hooks without confirmation. Types, snippets, docs search, resources, and prompts use live or bundled version-stamped information.
 - M6 HTTP uses the official MCP 2026-era createMcpHandler and Node adapter, binds localhost only, requires a bearer token, and validates Host/Origin headers. Stdio remains the default transport.
 - M7 packages the server as the scoped npm name `@stacknyu/pocketbase-mcp`, because the unscoped name `pocketbase-mcp` is already published. `prepack` rebuilds `dist`; Docker builds in a separate stage and runs production dependencies as the `node` user.
+- Remote PocketBase URLs require HTTPS; plain HTTP is allowed only for loopback hosts. HTTP MCP bindings are limited to loopback hosts.
+- External-auth unlink operations require admin mode. M6 resources redact secret-like collection/settings fields, and SQL audit entries replace free-form SQL text with a redacted marker plus length.
 
 ## Verified sources
 

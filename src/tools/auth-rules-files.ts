@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import PocketBase from "pocketbase";
 import * as z from "zod/v4";
@@ -132,7 +133,16 @@ async function writeAllowedFile(config: AppConfig, path: string, contents: Uint8
   if (!isWithin(root, realParent)) {
     throw new Error("Destination must resolve inside PB_MCP_DATA_DIR.");
   }
-  await writeFile(resolved, contents, { flag: "wx" });
+  const handle = await open(
+    resolved,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    await handle.writeFile(contents);
+  } finally {
+    await handle.close();
+  }
   return await realpath(resolved);
 }
 
@@ -399,9 +409,18 @@ export function registerAuthRulesFileTools(
               ...(filter ? { filter } : {}),
               ...(collection ? { expand: "recordRef" } : {}),
             }));
-          const filtered = collection
-            ? records.filter((record) => record.collectionName === collection)
-            : records;
+          let filtered = records;
+          if (collection) {
+            const resolvedCollection = await client.read(() =>
+              client.pb.collections.getOne(collection));
+            filtered = records.filter((record) => {
+              const expanded = record.expand?.recordRef as
+                | { collectionId?: unknown; collectionName?: unknown }
+                | undefined;
+              return expanded?.collectionId === resolvedCollection.id ||
+                expanded?.collectionName === resolvedCollection.name;
+            });
+          }
           return toolResult(`External auth links (instance "${name}")`, filtered);
         } catch (error) {
           return toolError(errorMessage(error));
@@ -424,7 +443,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, id, dry_run, confirm_token }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, true);
           const link = await client.read(() =>
             client.pb.collection("_externalAuths").getOne(id));
           const preview = {

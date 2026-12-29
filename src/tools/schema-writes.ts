@@ -105,6 +105,10 @@ export function mergeCollectionFields(
   });
 }
 
+export function schemaBackupBasename(now = Date.now()): string {
+  return `mcp_m3_${now}.zip`;
+}
+
 async function resolveRelations(
   client: PocketBaseClient,
   fields: unknown,
@@ -202,7 +206,7 @@ async function auditedSchemaWrite(
 ) {
   if (backup) {
     try {
-      const basename = `mcp-m3-${new Date().toISOString().replace(/[^0-9A-Za-z]/g, "-")}`;
+      const basename = schemaBackupBasename();
       await client.write(() => client.pb.backups.create(basename));
     } catch (error) {
       return toolError(`Automatic pre-change backup failed: ${errorMessage(error)} Schema change was not applied.`);
@@ -953,10 +957,48 @@ export function registerSchemaWriteTools(
         const existing = await client.pb.collections.getFullList();
         const importedNames = new Set(collections.map((item) => String(item.name)));
         const missing = existing.filter((item) => !importedNames.has(item.name));
+        const missingFieldNames = missing.flatMap((item) =>
+          item.fields.map((field) => `${item.name}.${field.name}`));
+        const missingFileFields = missing.flatMap((item) =>
+          item.fields
+            .filter((field) => field.type === "file")
+            .map((field) => `${item.name}.${field.name}`));
+        let missingFileReferenceCount = 0;
+        if (deleteMissing) {
+          for (const item of missing) {
+            const fileFields = item.fields
+              .filter((field) => field.type === "file")
+              .map((field) => field.name);
+            if (fileFields.length === 0) continue;
+            const first = await client.pb.collection(item.name).getList(1, 200, {
+              fields: ["id", ...fileFields].join(","),
+            });
+            for (let page = 1; page <= first.totalPages; page += 1) {
+              const pageResult = page === 1
+                ? first
+                : await client.pb.collection(item.name).getList(page, 200, {
+                    fields: ["id", ...fileFields].join(","),
+                  });
+              for (const record of pageResult.items) {
+                for (const fieldName of fileFields) {
+                  const value = record[fieldName];
+                  if (typeof value === "string" && value.length > 0) missingFileReferenceCount += 1;
+                  else if (Array.isArray(value)) {
+                    missingFileReferenceCount += value.filter((entry) =>
+                      typeof entry === "string" && entry.length > 0).length;
+                  }
+                }
+              }
+            }
+          }
+        }
         const preview = {
           deleteMissing,
           importedCollectionCount: collections.length,
           missingCollectionNames: missing.map((item) => item.name),
+          missingFieldNames,
+          missingFileFields,
+          missingFileReferenceCount,
           missingRecordCount: deleteMissing
             ? (await Promise.all(missing.map(async (item) =>
               (await client.pb.collection(item.name).getList(1, 1, { fields: "id", skipTotal: false }))

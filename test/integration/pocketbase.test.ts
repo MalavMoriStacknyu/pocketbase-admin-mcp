@@ -452,7 +452,7 @@ describe("PocketBase MCP stdio integration", () => {
     env.PB_EMAIL = adminEmail;
     env.PB_PASSWORD = adminPassword;
     env.PB_MCP_MODE = "write";
-    env.PB_MCP_TOOLSETS = "core,schema,records";
+    env.PB_MCP_TOOLSETS = "core,schema,records,auth,rules";
     env.PB_MCP_STATE_DIR = join(tempDirectory, "write-state");
     env.PB_MCP_CONFIRMATION_SECRET = "integration-confirmation-secret-123456";
 
@@ -496,6 +496,16 @@ describe("PocketBase MCP stdio integration", () => {
       text: expect.stringContaining("require admin mode"),
     });
 
+    const blockedExternalAuthUnlink = await writeClient.callTool({
+      name: "pb_external_auth_unlink",
+      arguments: { id: "missing-external-auth-id" },
+    });
+    expect(blockedExternalAuthUnlink.isError).toBe(true);
+    expect(blockedExternalAuthUnlink.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("requires admin mode"),
+    });
+
     const disabledBatch = await writeClient.callTool({
       name: "pb_records_batch",
       arguments: {
@@ -537,6 +547,47 @@ describe("PocketBase MCP stdio integration", () => {
     expect(batch.structuredContent).toMatchObject({
       data: [{ status: 200 }, { status: 200 }],
     });
+
+    const mixedPreview = await writeClient.callTool({
+      name: "pb_records_batch",
+      arguments: {
+        requests: [
+          {
+            action: "create",
+            collection: "mcp_test_posts",
+            data: { title: "Mixed batch created" },
+          },
+          {
+            action: "delete",
+            collection: "mcp_test_posts",
+            id: recordId,
+          },
+        ],
+      },
+    });
+    expect(mixedPreview.isError).not.toBe(true);
+    const mixedToken = (mixedPreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    const mixedExecuted = await writeClient.callTool({
+      name: "pb_records_batch",
+      arguments: {
+        requests: [
+          {
+            action: "create",
+            collection: "mcp_test_posts",
+            data: { title: "Mixed batch created" },
+          },
+          {
+            action: "delete",
+            collection: "mcp_test_posts",
+            id: recordId,
+          },
+        ],
+        confirm_token: mixedToken,
+      },
+    });
+    expect(mixedExecuted.isError).not.toBe(true);
 
     const beforeFailedBatch = await seedClient.collection("mcp_test_posts").getList(1, 1, {
       fields: "id",
@@ -1231,6 +1282,9 @@ describe("PocketBase MCP stdio integration", () => {
       },
     });
     expect(sqlResult.isError).not.toBe(true);
+    const m5Audit = readFileSync(join(tempDirectory, "m5-state", "audit.jsonl"), "utf8");
+    expect(m5Audit).not.toContain("SELECT id FROM mcp_test_posts LIMIT 1");
+    expect(m5Audit).toContain("[REDACTED]");
 
     const logTruncatePreview = await m5Client.callTool({
       name: "pb_logs_truncate",

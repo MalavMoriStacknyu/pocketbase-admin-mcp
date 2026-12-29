@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { diffCollections, mergeCollectionFields } from "../../src/tools/schema-writes.js";
+import {
+  diffCollections,
+  mergeCollectionFields,
+  schemaBackupBasename,
+} from "../../src/tools/schema-writes.js";
 
 describe("M3 schema helpers", () => {
   it("reports create, delete, and changed collections", () => {
@@ -44,5 +48,9 @@ describe("M3 schema helpers", () => {
       { id: "field-1", name: "title", type: "text", required: false },
       { name: "slug", type: "text" },
     ]);
+  });
+
+  it("creates PocketBase-valid automatic backup names", () => {
+    expect(schemaBackupBasename(1767000000000)).toMatch(/^[a-z0-9_-]+\.zip$/);
   });
 });
