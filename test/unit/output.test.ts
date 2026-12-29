@@ -42,3 +42,11 @@ describe("PocketBase tool output", () => {
     expect(result.content[0].text).toContain("END UNTRUSTED POCKETBASE DATA");
   });
 });
+
+describe("auth collection options", () => {
+  it("keeps option objects so exports can be re-imported", () => {
+    const options = { passwordAuth: { enabled: true }, authToken: { duration: 60 } };
+    expect(redactSecrets(options)).toEqual(options);
+    expect(redactSecrets({ authToken: "abc" })).toEqual({ authToken: "[REDACTED]" });
+  });
+});

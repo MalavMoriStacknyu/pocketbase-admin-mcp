@@ -47,7 +47,7 @@ function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   return normalized === "localhost" ||
     normalized === "::1" ||
-    normalized.startsWith("127.");
+    /^127(\.\d{1,3}){3}$/.test(normalized);
 }
 const urlSchema = z.string().url().refine((value) => {
   const parsed = new URL(value);

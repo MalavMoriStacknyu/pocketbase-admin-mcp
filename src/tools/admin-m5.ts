@@ -1,13 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { constants } from "node:fs";
 import { mkdir, open, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, resolve, sep } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
+import { isWithin, prepareWritePath } from "../util/paths.js";
 
 const readAnnotations = {
   readOnlyHint: true,
@@ -84,10 +85,6 @@ async function audited(
   return toolResult(`${tool} succeeded (instance "${instance}")`, result);
 }
 
-function isWithin(root: string, candidate: string): boolean {
-  return candidate === root || candidate.startsWith(`${root}${sep}`);
-}
-
 async function dataRoot(config: AppConfig): Promise<string> {
   if (!config.dataDir) throw new Error("PB_MCP_DATA_DIR is required for M5 backup file operations.");
   await mkdir(config.dataDir, { recursive: true });
@@ -110,11 +107,7 @@ async function allowedWrite(
   overwrite = false,
 ): Promise<string> {
   const root = await dataRoot(config);
-  const resolved = isAbsolute(path) ? resolve(path) : resolve(root, path);
-  const parent = dirname(resolved);
-  await mkdir(parent, { recursive: true });
-  const realParent = await realpath(parent);
-  if (!isWithin(root, realParent)) throw new Error("Destination must resolve inside PB_MCP_DATA_DIR.");
+  const resolved = await prepareWritePath(root, path, "Destination must resolve inside PB_MCP_DATA_DIR.");
   const flags = overwrite
     ? constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW
     : constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
@@ -364,7 +357,7 @@ export function registerAdminTools(
               name,
               "pb_logs_truncate",
               {},
-              preview,
+              {},
             ),
           });
         }
@@ -375,7 +368,7 @@ export function registerAdminTools(
           name,
           "pb_logs_truncate",
           {},
-          preview,
+          {},
         );
         return audited(config, client, name, "pb_logs_truncate", {}, () =>
           client.pb.logs.truncate());
@@ -540,7 +533,7 @@ export function registerAdminTools(
         }
         const token = await client.read(() => client.pb.files.getToken());
         const url = client.pb.backups.getDownloadURL(token, key);
-        const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+        const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
         if (!response.ok) throw new Error(`PocketBase backup download returned HTTP ${response.status}.`);
         const contents = new Uint8Array(await response.arrayBuffer());
         const output = await allowedWrite(config, destinationPath, contents, overwrite);
@@ -608,9 +601,9 @@ export function registerAdminTools(
           source.contents.byteOffset,
           source.contents.byteOffset + source.contents.byteLength,
         ) as ArrayBuffer;
-        const blob = new Blob([bytes]);
+        const file = new File([bytes], filename, { type: "application/zip" });
         return audited(config, client, name, "pb_backup_upload", { sourcePath: source.resolved, filename }, () =>
-          client.pb.backups.upload({ file: blob }));
+          client.pb.backups.upload({ file }));
       } catch (error) {
         return toolError(errorMessage(error));
       }

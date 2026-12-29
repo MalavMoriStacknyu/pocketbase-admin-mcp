@@ -22,6 +22,12 @@ function isSecretKey(key: string): boolean {
     normalized.startsWith("s3");
 }
 
+// Auth-collection options whose names look secret; redacting them whole breaks schema export/import.
+const optionKeys = new Set([
+  "passwordAuth", "authToken", "passwordResetToken", "emailChangeToken",
+  "verificationToken", "fileToken", "resetPasswordTemplate",
+]);
+
 export function redactSecrets(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(redactSecrets);
@@ -30,7 +36,7 @@ export function redactSecrets(value: unknown): unknown {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        isSecretKey(key) ? "[REDACTED]" : redactSecrets(item),
+        isSecretKey(key) && !(optionKeys.has(key) && isRecord(item)) ? "[REDACTED]" : redactSecrets(item),
       ]),
     );
   }

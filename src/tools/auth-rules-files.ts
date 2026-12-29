@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { constants } from "node:fs";
-import { mkdir, open, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, resolve, sep } from "node:path";
+import { open, readFile, realpath, stat } from "node:fs/promises";
+import { isAbsolute, resolve } from "node:path";
 import PocketBase from "pocketbase";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
@@ -9,6 +9,7 @@ import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
+import { isWithin, prepareWritePath } from "../util/paths.js";
 
 const readAnnotations = {
   readOnlyHint: true,
@@ -45,7 +46,7 @@ function errorMessage(error: unknown): string {
 function instanceClient(
   clients: Map<string, PocketBaseClient>,
   instance?: string,
-  admin = false,
+  access: "read" | "write" | "admin" = "write",
 ) {
   const name = instance ?? "default";
   const client = clients.get(name);
@@ -54,10 +55,10 @@ function instanceClient(
       `Unknown PocketBase instance "${name}". Configured instances: ${[...clients.keys()].join(", ")}.`,
     );
   }
-  if (admin && client.config.mode !== "admin") {
+  if (access === "admin" && client.config.mode !== "admin") {
     throw new Error(`This tool requires admin mode for instance "${name}".`);
   }
-  if (!admin && client.config.mode === "readonly") {
+  if (access === "write" && client.config.mode === "readonly") {
     throw new Error(`Instance "${name}" is readonly; set its mode to write or admin.`);
   }
   return { name, client };
@@ -102,10 +103,6 @@ async function authCollection(client: PocketBaseClient, collectionName: string) 
   return collection;
 }
 
-function isWithin(root: string, candidate: string): boolean {
-  return candidate === root || candidate.startsWith(`${root}${sep}`);
-}
-
 async function allowedRoot(config: AppConfig): Promise<string> {
   if (!config.dataDir) {
     throw new Error("PB_MCP_DATA_DIR is required for local file upload and download.");
@@ -126,13 +123,7 @@ async function readAllowedFile(config: AppConfig, path: string): Promise<{ root:
 
 async function writeAllowedFile(config: AppConfig, path: string, contents: Uint8Array): Promise<string> {
   const root = await allowedRoot(config);
-  const resolved = isAbsolute(path) ? resolve(path) : resolve(root, path);
-  const parent = dirname(resolved);
-  await mkdir(parent, { recursive: true });
-  const realParent = await realpath(parent);
-  if (!isWithin(root, realParent)) {
-    throw new Error("Destination must resolve inside PB_MCP_DATA_DIR.");
-  }
+  const resolved = await prepareWritePath(root, path, "Destination must resolve inside PB_MCP_DATA_DIR.");
   const handle = await open(
     resolved,
     constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
@@ -168,7 +159,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "read");
           await authCollection(client, collection);
           const result = await client.read(() =>
             client.pb.collection(collection).listAuthMethods());
@@ -292,7 +283,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, id, newEmail, duration }) => {
         try {
-          const { name, client } = instanceClient(clients, instance, true);
+          const { name, client } = instanceClient(clients, instance, "admin");
           const resolved = await authCollection(client, collection);
           if (resolved.name === "_superusers") throw new Error("Email-change requests cannot target _superusers.");
           const impersonated = await client.write(() =>
@@ -328,7 +319,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, id, duration, confirm_token }) => {
         try {
-          const { name, client } = instanceClient(clients, instance, true);
+          const { name, client } = instanceClient(clients, instance, "admin");
           const resolved = await authCollection(client, collection);
           if (resolved.name === "_superusers") throw new Error("Impersonation never targets _superusers.");
           const args = { collection: resolved.name, id, duration };
@@ -399,29 +390,18 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, recordId }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
-          let filter: string | undefined;
-          if (recordId) {
-            filter = client.pb.filter("recordRef = {:recordId}", { recordId });
+          const { name, client } = instanceClient(clients, instance, "read");
+          const filters: string[] = [];
+          if (recordId) filters.push(client.pb.filter("recordRef = {:recordId}", { recordId }));
+          if (collection) {
+            const resolved = await client.read(() => client.pb.collections.getOne(collection));
+            filters.push(client.pb.filter("collectionRef = {:id}", { id: resolved.id }));
           }
           const records = await client.read(() =>
-            client.pb.collection("_externalAuths").getFullList({
-              ...(filter ? { filter } : {}),
-              ...(collection ? { expand: "recordRef" } : {}),
-            }));
-          let filtered = records;
-          if (collection) {
-            const resolvedCollection = await client.read(() =>
-              client.pb.collections.getOne(collection));
-            filtered = records.filter((record) => {
-              const expanded = record.expand?.recordRef as
-                | { collectionId?: unknown; collectionName?: unknown }
-                | undefined;
-              return expanded?.collectionId === resolvedCollection.id ||
-                expanded?.collectionName === resolvedCollection.name;
-            });
-          }
-          return toolResult(`External auth links (instance "${name}")`, filtered);
+            client.pb.collection("_externalAuths").getFullList(
+              filters.length > 0 ? { filter: filters.join(" && ") } : {},
+            ));
+          return toolResult(`External auth links (instance "${name}")`, records);
         } catch (error) {
           return toolError(errorMessage(error));
         }
@@ -443,7 +423,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, id, dry_run, confirm_token }) => {
         try {
-          const { name, client } = instanceClient(clients, instance, true);
+          const { name, client } = instanceClient(clients, instance, "admin");
           const link = await client.read(() =>
             client.pb.collection("_externalAuths").getOne(id));
           const preview = {
@@ -496,7 +476,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "read");
           const result = await client.read(() =>
             client.pb.collections.getOne(collection));
           return toolResult(`Rules (instance "${name}")`, {
@@ -538,7 +518,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, rules, dry_run }) => {
         try {
-          const { name, client } = instanceClient(clients, instance, true);
+          const { name, client } = instanceClient(clients, instance, "admin");
           const existing = await client.read(() =>
             client.pb.collections.getOne(collection));
           const body = { ...existing, ...rules };
@@ -546,6 +526,7 @@ export function registerAuthRulesFileTools(
             return toolResult("Rules update dry run", {
               action: "set-rules",
               collection,
+              // SAFETY: SDK models are plain JSON objects.
               previous: broadWriteRule(existing as unknown as Record<string, unknown>),
               requestedPublicWrites: broadWriteRule(body),
               wouldMutate: true,
@@ -569,10 +550,11 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "read");
           const collections = await client.read(() =>
             client.pb.collections.getFullList({ sort: "name" }));
           const findings = collections.map((collection) => {
+            // SAFETY: SDK models are plain JSON objects.
             const record = collection as unknown as Record<string, unknown>;
             return {
               collection: collection.name,
@@ -616,16 +598,15 @@ export function registerAuthRulesFileTools(
       async ({ instance, collection, action, recordId, data, allowMutations }) => {
         try {
           const { name, client } = instanceClient(clients, instance);
-          if (collection === "_superusers") throw new Error("pb_rules_test cannot target _superusers.");
+          const target = await client.read(() => client.pb.collections.getOne(collection));
+          if (target.name === "_superusers") throw new Error("pb_rules_test cannot target _superusers.");
           if (["create", "update", "delete"].includes(action) && !allowMutations) {
             throw new Error("Write-rule tests require allowMutations:true for a disposable instance.");
           }
 
           let testClient: PocketBase;
           if (recordId) {
-            const resolved = await client.read(() =>
-              client.pb.collections.getOne(collection));
-            if (resolved.type !== "auth") throw new Error("recordId is only valid for auth collections.");
+            if (target.type !== "auth") throw new Error("recordId is only valid for auth collections.");
             testClient = await client.read(() =>
               client.pb.collection(collection).impersonate(recordId, 60));
           } else {
@@ -636,7 +617,15 @@ export function registerAuthRulesFileTools(
           let status = 200;
           let result: unknown;
           try {
-            if (action === "list") result = await testClient.collection(collection).getList(1, 10);
+            if (action === "list") {
+              const list = await testClient.collection(collection).getList(1, 10);
+              result = list;
+              // A failing list rule returns 200 with no items.
+              if (list.totalItems === 0) {
+                const all = await client.read(() => client.pb.collection(collection).getList(1, 1));
+                allowed = all.totalItems === 0;
+              }
+            }
             else if (action === "view") {
               if (!recordId) throw new Error("view testing requires recordId.");
               result = await testClient.collection(collection).getOne(recordId);
@@ -681,7 +670,7 @@ export function registerAuthRulesFileTools(
     server.registerTool(
       "pb_file_upload",
       {
-        description: "Upload a local file inside PB_MCP_DATA_DIR into a record file field.",
+        description: "Upload a local file inside PB_MCP_DATA_DIR into a record file field. Appends to multi-file fields; replaces a single-file field.",
         inputSchema: z.object({
           instance: instanceInput,
           collection: collectionInput,
@@ -696,8 +685,6 @@ export function registerAuthRulesFileTools(
       async ({ instance, collection, id, field, sourcePath, filename }) => {
         try {
           const { name, client } = instanceClient(clients, instance);
-          const existing = await client.read(() =>
-            client.pb.collection(collection).getOne(id));
           const collectionData = await client.read(() =>
             client.pb.collections.getOne(collection));
           const fileField = collectionData.fields.find((item) =>
@@ -714,12 +701,8 @@ export function registerAuthRulesFileTools(
             source.file.byteOffset,
             source.file.byteOffset + source.file.byteLength,
           ) as ArrayBuffer;
-          form.append(field, new Blob([bytes]), basename);
-          for (const [key, value] of Object.entries(existing as unknown as Record<string, unknown>)) {
-            if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-              if (key !== field) form.append(key, String(value));
-            }
-          }
+          const key = Number((fileField as { maxSelect?: number }).maxSelect) > 1 ? `${field}+` : field;
+          form.append(key, new Blob([bytes]), basename);
           return auditedWrite(config, client, name, "pb_file_upload", {
             collection,
             id,
@@ -749,7 +732,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, id, filename, protected: protectedFile }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "read");
           const record = await client.read(() =>
             client.pb.collection(collection).getOne(id));
           const token = protectedFile
@@ -787,7 +770,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, id, filename, destinationPath, protected: protectedFile }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "read");
           const record = await client.read(() =>
             client.pb.collection(collection).getOne(id));
           const token = protectedFile
@@ -828,7 +811,10 @@ export function registerAuthRulesFileTools(
           if (!collectionData.fields.some((item) => item.name === field && item.type === "file")) {
             throw new Error(`File field "${field}" was not found.`);
           }
-          await client.read(() => client.pb.collection(collection).getOne(id));
+          const record = await client.read(() => client.pb.collection(collection).getOne(id));
+          if (![record[field]].flat().includes(filename)) {
+            throw new Error(`File "${filename}" was not found in field "${field}".`);
+          }
           const args = { collection, id, field, filename };
           const preview = { collection, id, field, filename };
           if (dry_run) {
@@ -856,7 +842,7 @@ export function registerAuthRulesFileTools(
             args,
             preview,
           );
-          const data = { [`-${field}`]: filename };
+          const data = { [`${field}-`]: filename };
           return auditedWrite(config, client, name, "pb_file_remove", args, () =>
             client.pb.collection(collection).update(id, data));
         } catch (error) {

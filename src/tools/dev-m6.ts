@@ -1,13 +1,13 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { constants } from "node:fs";
-import { mkdir, open, readFile, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, resolve, sep } from "node:path";
+import { open, readFile, realpath } from "node:fs/promises";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
+import { prepareWritePath } from "../util/paths.js";
 
 const readAnnotations = {
   readOnlyHint: true,
@@ -52,20 +52,9 @@ function dataRoot(config: AppConfig): string {
   return config.dataDir;
 }
 
-function isWithin(root: string, candidate: string): boolean {
-  return candidate === root || candidate.startsWith(`${root}${sep}`);
-}
-
 async function resolveInside(config: AppConfig, path: string): Promise<string> {
   const root = await realpath(dataRoot(config));
-  const resolved = isAbsolute(path) ? resolve(path) : resolve(root, path);
-  const parent = dirname(resolved);
-  await mkdir(parent, { recursive: true });
-  const realParent = await realpath(parent);
-  if (!isWithin(root, realParent)) {
-    throw new Error("Dev file paths must resolve inside PB_MCP_DATA_DIR.");
-  }
-  return resolved;
+  return prepareWritePath(root, path, "Dev file paths must resolve inside PB_MCP_DATA_DIR.");
 }
 
 function tsType(field: Record<string, unknown>): string {
@@ -81,9 +70,10 @@ function tsType(field: Record<string, unknown>): string {
     case "editor":
       return "string";
     case "relation":
-      return field.maxSelect === 1 ? "string" : "string[]";
     case "file":
-      return field.maxSelect === 1 ? "string" : "string[]";
+    case "select":
+      // PocketBase treats maxSelect 0 and 1 as single-value.
+      return Number(field.maxSelect) > 1 ? "string[]" : "string";
     default:
       return "unknown";
   }
@@ -177,19 +167,10 @@ export function registerDevTools(
             .replace(/_/g, "");
           lines.push(`export interface ${interfaceName} {`);
           lines.push("  id: string;");
-          for (const field of collection.fields as unknown as Array<Record<string, unknown>>) {
-            if (
-              typeof field.name !== "string" ||
-              field.name === "id" ||
-              field.name === "created" ||
-              field.name === "updated"
-            ) continue;
+          for (const field of collection.fields) {
+            if (typeof field.name !== "string" || field.name === "id") continue;
             const optional = field.required === true ? "" : "?";
             lines.push(`  ${JSON.stringify(field.name)}${optional}: ${tsType(field)};`);
-          }
-          if (collection.type === "base" || collection.type === "auth") {
-            lines.push("  created: string;");
-            lines.push("  updated: string;");
           }
           lines.push("}");
           lines.push("");
@@ -217,7 +198,9 @@ export function registerDevTools(
     },
   );
 
-  server.registerTool(
+  // Migrations and hooks are code PocketBase executes, so they need admin mode.
+  const canAdmin = Object.values(config.instances).some((instance) => instance.mode === "admin");
+  if (canAdmin) server.registerTool(
     "pb_migration_create",
     {
       description: "Create a JS PocketBase migration file in PB_MCP_DATA_DIR/pb_migrations.",
@@ -233,7 +216,10 @@ export function registerDevTools(
     },
     async ({ instance, name, up, down, confirm_overwrite }) => {
       try {
-        const { name: instanceName } = instanceClient(clients, instance);
+        const { name: instanceName, client } = instanceClient(clients, instance);
+        if (client.config.mode !== "admin") {
+          throw new Error(`This tool requires admin mode for instance "${instanceName}".`);
+        }
         const timestamp = Math.floor(Date.now() / 1000);
         const path = `pb_migrations/${timestamp}_${name}.js`;
         const source = [
@@ -300,7 +286,7 @@ export function registerDevTools(
     },
   );
 
-  server.registerTool(
+  if (canAdmin) server.registerTool(
     "pb_hook_scaffold",
     {
       description: "Create a pb_hooks JavaScript scaffold for an event, route, or cron.",
@@ -315,21 +301,24 @@ export function registerDevTools(
     },
     async ({ instance, kind, name, confirm_overwrite }) => {
       try {
-        const { name: instanceName } = instanceClient(clients, instance);
+        const { name: instanceName, client } = instanceClient(clients, instance);
+        if (client.config.mode !== "admin") {
+          throw new Error(`This tool requires admin mode for instance "${instanceName}".`);
+        }
         const path = `pb_hooks/${name}.pb.js`;
         let source: string;
         if (kind === "event") {
           source = [
             `onRecordAfterCreateSuccess((e) => {`,
-            `  console.log("record created:", e.Record?.Id);`,
-            `  e.Next();`,
-            `}, "*");`,
+            `  console.log("record created:", e.record?.id);`,
+            `  e.next();`,
+            `});`,
             "",
           ].join("\n");
         } else if (kind === "route") {
           source = [
             `routerAdd("GET", "/api/mcp/${name}", (e) => {`,
-            `  return e.JSON(200, { ok: true });`,
+            `  return e.json(200, { ok: true });`,
             `});`,
             "",
           ].join("\n");

@@ -67,7 +67,13 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-export function diffCollections(source: unknown, target: unknown): unknown {
+interface CollectionDiff {
+  create: unknown[];
+  delete: unknown[];
+  change: unknown[];
+}
+
+export function diffCollections(source: unknown, target: unknown): CollectionDiff {
   const sourceCollections = Array.isArray(source) ? source as Array<Record<string, unknown>> : [];
   const targetCollections = Array.isArray(target) ? target as Array<Record<string, unknown>> : [];
   const sourceByName = new Map(sourceCollections.map((item) => [String(item.name), item]));
@@ -370,6 +376,7 @@ export function registerSchemaWriteTools(
           body.fields = await resolveRelations(
             client,
             mergeCollectionFields(
+              // SAFETY: SDK field objects are plain JSON objects.
               existing.fields as unknown as Array<Record<string, unknown>>,
               body.fields as Array<Record<string, unknown>>,
             ),
@@ -759,13 +766,11 @@ export function registerSchemaWriteTools(
         collection: collectionInput,
         index: z.string().min(1).max(10_000),
         dry_run: z.boolean().default(false),
-        create_backup: z.boolean().default(true),
-        confirm_token: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: adminAnnotations,
     },
-    async ({ instance, collection, index, dry_run, create_backup, confirm_token }) => {
+    async ({ instance, collection, index, dry_run }) => {
       try {
         const { name: instanceName, client } = instanceClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
@@ -810,7 +815,7 @@ export function registerSchemaWriteTools(
         const existing = await client.pb.collections.getOne(collection);
         const exact = existing.indexes.find((item) => item === index);
         const byName = existing.indexes.find((item) => {
-          const match = item.match(/(?:UNIQUE\s+)?INDEX\s+([^\s]+)/i);
+          const match = item.match(/INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"\[]?([^\s`"\]]+)/i);
           return match?.[1] === index;
         });
         const matched = exact ?? byName;
@@ -957,6 +962,32 @@ export function registerSchemaWriteTools(
         const existing = await client.pb.collections.getFullList();
         const importedNames = new Set(collections.map((item) => String(item.name)));
         const missing = existing.filter((item) => !importedNames.has(item.name));
+        const existingByName = new Map(existing.map((item) => [item.name, item]));
+        // Match fields by name when no id is given, or PocketBase would drop and recreate the column.
+        const merged = collections.map((item) => {
+          const current = existingByName.get(String(item.name));
+          return current && Array.isArray(item.fields)
+            ? {
+                ...item,
+                fields: mergeCollectionFields(
+                  // SAFETY: SDK field objects are plain JSON objects.
+                  current.fields as unknown as Array<Record<string, unknown>>,
+                  item.fields as Array<Record<string, unknown>>,
+                ),
+              }
+            : item;
+        });
+        const removedFieldNames = deleteMissing
+          ? merged.flatMap((item) => {
+              const current = existingByName.get(String(item.name));
+              if (!current || !Array.isArray(item.fields)) return [];
+              const kept = item.fields as Array<Record<string, unknown>>;
+              return current.fields
+                .filter((field) => !field.system && !kept.some((entry) =>
+                  entry.id ? entry.id === field.id : entry.name === field.name))
+                .map((field) => `${current.name}.${field.name}`);
+            })
+          : [];
         const missingFieldNames = missing.flatMap((item) =>
           item.fields.map((field) => `${item.name}.${field.name}`));
         const missingFileFields = missing.flatMap((item) =>
@@ -997,6 +1028,7 @@ export function registerSchemaWriteTools(
           importedCollectionCount: collections.length,
           missingCollectionNames: missing.map((item) => item.name),
           missingFieldNames,
+          removedFieldNames,
           missingFileFields,
           missingFileReferenceCount,
           missingRecordCount: deleteMissing
@@ -1033,7 +1065,7 @@ export function registerSchemaWriteTools(
             preview,
           );
         }
-        const resolvedCollections = await Promise.all(collections.map(async (item) => ({
+        const resolvedCollections = await Promise.all(merged.map(async (item: Record<string, unknown>) => ({
           ...item,
           ...(Array.isArray(item.fields)
             ? { fields: await resolveRelations(client, item.fields) }

@@ -1187,6 +1187,8 @@ describe("PocketBase MCP stdio integration", () => {
       },
     });
     expect(removed.isError).not.toBe(true);
+    const afterRemove = await seedClient.collection(fileCollection.name).getOne(fileRecord.id);
+    expect([afterRemove.attachment].flat().filter(Boolean)).toEqual([]);
   });
 
   it("provides admin settings, logs, crons, SQL, and backup operations", async () => {
@@ -1332,6 +1334,14 @@ describe("PocketBase MCP stdio integration", () => {
     });
     expect(backupDownload.isError, JSON.stringify(backupDownload)).not.toBe(true);
     expect(readFileSync(join(allowedDirectory, "roundtrip.zip")).length).toBeGreaterThan(0);
+
+    await writeFile(join(allowedDirectory, "uploaded.zip"), readFileSync(join(allowedDirectory, "roundtrip.zip")));
+    const backupUpload = await m5Client.callTool({
+      name: "pb_backup_upload",
+      arguments: { sourcePath: "uploaded.zip" },
+    });
+    expect(backupUpload.isError, JSON.stringify(backupUpload)).not.toBe(true);
+    expect((await seedClient.backups.getFullList()).map((item) => item.key)).toContain("uploaded.zip");
 
     if (process.platform !== "win32") {
       const restorePreview = await m5Client.callTool({
