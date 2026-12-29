@@ -1,6 +1,6 @@
 # Implementation decisions
 
-- Follow the supplied milestone order. M0-M6 are complete; M7 packaging/release tooling remains.
+- Follow the supplied milestone order. M0-M7 are complete; future work may add the remaining bulk/import/seed tools only after the milestone definition is extended.
 - Use `@modelcontextprotocol/server` 2.6.0 and `@modelcontextprotocol/client` 2.6.0, using the official v2 `serveStdio` entry point and Zod 4 object schemas.
 - Use PocketBase JS SDK 0.29.0 and support PocketBase server 0.43.3+. The integration test downloads the server release from `ganigeorgiev.com`, verifies the official `checksums.txt` SHA-256 entry, then provisions a disposable superuser before starting `serve`.
 - Keep `default` configured from environment variables and add named instances from `PB_MCP_CONFIG`; instance secrets are never included in health output.
@@ -22,6 +22,7 @@
 - M5 restore integration is skipped on Windows as allowed by the build spec; backup create/list/download/delete is cross-platform.
 - M6 dev tools write only inside `PB_MCP_DATA_DIR`, resolve symlinks, and refuse existing migrations/hooks without confirmation. Types, snippets, docs search, resources, and prompts use live or bundled version-stamped information.
 - M6 HTTP uses the official MCP 2026-era createMcpHandler and Node adapter, binds localhost only, requires a bearer token, and validates Host/Origin headers. Stdio remains the default transport.
+- M7 packages the server as the scoped npm name `@stacknyu/pocketbase-mcp`, because the unscoped name `pocketbase-mcp` is already published. `prepack` rebuilds `dist`; Docker builds in a separate stage and runs production dependencies as the `node` user.
 
 ## Verified sources
 

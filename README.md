@@ -1,12 +1,12 @@
 # PocketBase MCP
 
-An MCP server for inspecting and operating PocketBase. This build completes M0
-through M3: readonly health, schema, and record inspection; guarded record
-writes; and guarded schema mutations.
+An MCP server for inspecting and operating PocketBase. This build completes M0 through M7: readonly health and schema inspection,
+guarded record and schema writes, auth/rules/files, admin/SQL/backups, dev tools,
+resources/prompts, local HTTP transport, and npm packaging.
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 24+
 - PocketBase server 0.43.3+
 
 ## Run locally
@@ -15,6 +15,27 @@ writes; and guarded schema mutations.
 npm ci
 npm run build
 npm start
+```
+
+## Package
+
+The package is published as `@stacknyu/pocketbase-mcp`. The unscoped
+`pocketbase-mcp` name is already owned by another package.
+
+```sh
+npx -y @stacknyu/pocketbase-mcp
+```
+
+Run it in write/admin mode only with a persistent confirmation secret and state
+directory:
+
+```sh
+PB_URL=http://127.0.0.1:8090 \
+PB_TOKEN=your-superuser-token \
+PB_MCP_MODE=admin \
+PB_MCP_CONFIRMATION_SECRET='replace-with-at-least-32-random-characters' \
+PB_MCP_STATE_DIR=/absolute/private/path \
+npx -y @stacknyu/pocketbase-mcp
 ```
 
 By default the server connects to `http://127.0.0.1:8090` without credentials.
@@ -58,7 +79,10 @@ Other supported settings:
 - `PB_MCP_DATA_DIR`: local PocketBase project path for later dev tools
 - `PB_MCP_STATE_DIR`: persistent audit and confirmation state directory; defaults to `~/.local/state/pocketbase-mcp`
 - `PB_MCP_CONFIRMATION_SECRET`: stable secret of at least 32 characters, required for record deletes
-- `PB_MCP_HTTP_TOKEN`: reserved for the optional HTTP transport
+- `PB_MCP_HTTP_TOKEN`: required bearer token for HTTP transport
+- `PB_MCP_TRANSPORT`: `stdio` (default) or `http`
+- `PB_MCP_HTTP_HOST`: HTTP bind host; default `127.0.0.1`
+- `PB_MCP_HTTP_PORT`: HTTP port; default `8080`
 
 The core toolset is always enabled. Credentials are not returned by tools or
 logged. Grant only the access required, and do not point a future `admin` mode
@@ -66,7 +90,30 @@ at production.
 
 ## MCP client configuration
 
-Point an MCP client at the local build:
+Claude Desktop, Claude Code, Cursor, and VS Code can start the local package
+with the same stdio shape:
+
+```json
+{
+  "mcpServers": {
+    "pocketbase": {
+      "command": "npx",
+      "args": ["-y", "@stacknyu/pocketbase-mcp"],
+      "env": {
+        "PB_URL": "http://127.0.0.1:8090",
+        "PB_TOKEN": "your-superuser-token",
+        "PB_MCP_MODE": "readonly"
+      }
+    }
+  }
+}
+```
+
+For Claude Desktop, place this in its MCP configuration. For Claude Code, add
+the server through `claude mcp add` or the equivalent MCP settings. For Cursor
+and VS Code, place the same JSON in the workspace or user MCP configuration.
+
+When developing this checkout, replace the `npx` command with:
 
 ```json
 {
@@ -202,6 +249,50 @@ npm start
 The HTTP endpoint is `http://127.0.0.1:8080/mcp`. Host and Origin headers are
 restricted to localhost names, and every request requires
 `Authorization: Bearer <PB_MCP_HTTP_TOKEN>`. Stdio remains the default.
+
+## Docker
+
+Build and run the server with the HTTP transport:
+
+```sh
+docker build -t pocketbase-mcp .
+docker run --rm \
+  -e PB_URL=http://host.docker.internal:8090 \
+  -e PB_TOKEN=your-superuser-token \
+  -e PB_MCP_TRANSPORT=http \
+  -e PB_MCP_HTTP_HOST=0.0.0.0 \
+  -e PB_MCP_HTTP_PORT=8080 \
+  -e PB_MCP_HTTP_TOKEN=replace-with-a-long-random-secret \
+  -p 127.0.0.1:8080:8080 \
+  pocketbase-mcp
+```
+
+Mount private state and allowed file directories explicitly when using writes:
+
+```sh
+docker run --rm \
+  -v /absolute/private-state:/state \
+  -v /absolute/pocketbase-project:/workspace \
+  -e PB_MCP_STATE_DIR=/state \
+  -e PB_MCP_DATA_DIR=/workspace \
+  -e PB_MCP_CONFIRMATION_SECRET=replace-with-at-least-32-random-characters \
+  ...
+```
+
+## Security
+
+- Do not point `admin` mode or the SQL toolset at production.
+- Use a static superuser impersonate token or password login only as required.
+- Keep `PB_MCP_CONFIRMATION_SECRET` and `PB_MCP_STATE_DIR` private and stable.
+- Confirmation tokens protect against mistakes, not a hostile MCP agent.
+- MCP client approval and instance modes are the real authorization boundary.
+- Credentials are never printed by normal tools or written to the audit log.
+- HTTP binds locally by default and requires a bearer token plus Host/Origin
+  validation.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
 ## Tests
 

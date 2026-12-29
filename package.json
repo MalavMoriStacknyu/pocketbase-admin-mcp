@@ -1,13 +1,28 @@
 {
-  "name": "pocketbase-mcp",
+  "name": "@stacknyu/pocketbase-mcp",
   "version": "0.1.0",
-  "private": true,
+  "description": "Production-oriented MCP server for inspecting and operating PocketBase",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "pocketbase",
+    "model-context-protocol"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "type": "module",
   "bin": {
     "pocketbase-mcp": "dist/index.js"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "DECISIONS.md"
+  ],
   "scripts": {
     "build": "tsc",
+    "prepack": "npm run build",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "test:unit": "vitest run test/unit",
