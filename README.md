@@ -140,6 +140,25 @@ confirmation and preview loss counts. Automatic backups default to enabled for
 destructive schema operations and can be explicitly disabled with
 `create_backup:false`.
 
+## Auth, rules, and file tools (M4)
+
+Enable the `auth`, `rules`, and `files` toolsets to expose:
+
+- Auth: `pb_auth_methods`, `pb_user_create`, `pb_user_update`, email request
+  actions, external-auth list/unlink, and confirmation-gated impersonation
+- Rules: `pb_rules_get`, `pb_rules_set`, `pb_rules_audit`, `pb_rules_test`
+- Files: `pb_file_upload`, `pb_file_url`, `pb_file_download`, `pb_file_remove`
+
+Auth user writes allow write/admin mode except `_superusers`, which require
+admin mode. Impersonation and external-auth unlink are admin/destructive flows
+with one-time confirmation. `pb_user_impersonate` is the only M4 tool that
+returns a token; its token is short-lived and must not be logged or forwarded.
+
+File paths are restricted to resolved paths inside `PB_MCP_DATA_DIR`. Symlinks
+and traversal outside that directory are rejected. Downloads use exclusive
+creation and do not overwrite existing files. File removal and protected-file
+URL generation use confirmation or internal PocketBase file tokens as applicable.
+
 ## Tests
 
 ```sh

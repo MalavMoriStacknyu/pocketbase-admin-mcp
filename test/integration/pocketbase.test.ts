@@ -26,6 +26,7 @@ let pocketBaseProcess: ChildProcess;
 let client: Client;
 let writeClient: Client | undefined;
 let schemaClient: Client | undefined;
+let m4Client: Client | undefined;
 let serverStderr = "";
 
 function releasePlatform(): { os: string; arch: string } {
@@ -216,6 +217,7 @@ describe("PocketBase MCP stdio integration", () => {
     if (client) await client.close();
     if (writeClient) await writeClient.close();
     if (schemaClient) await schemaClient.close();
+    if (m4Client) await m4Client.close();
     if (pocketBaseProcess && pocketBaseProcess.exitCode === null) {
       pocketBaseProcess.kill("SIGTERM");
       await Promise.race([
@@ -881,5 +883,246 @@ describe("PocketBase MCP stdio integration", () => {
     });
     expect(deleted.isError).not.toBe(true);
     await expect(seedClient.collections.getOne("mcp_m3_posts")).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("provides auth, rules, and file tools with confirmation and allowed-folder safety", async () => {
+    const seedClient = new PocketBase(baseUrl);
+    await seedClient.collection("_superusers").authWithPassword(adminEmail, adminPassword);
+
+    const scaffolds = await seedClient.collections.getScaffolds();
+    const authCollection = await seedClient.collections.create({
+      ...scaffolds.auth,
+      name: "mcp_m4_users",
+      listRule: "",
+      viewRule: "",
+      createRule: "",
+      updateRule: "@request.auth.id != ''",
+      deleteRule: "@request.auth.id != ''",
+    });
+    const user = await seedClient.collection(authCollection.name).create({
+      email: "m4-user@example.invalid",
+      password: "m4-user-password-123",
+      passwordConfirm: "m4-user-password-123",
+      emailVisibility: true,
+    });
+
+    const fileField = {
+      id: randomBytes(8).toString("hex"),
+      name: "attachment",
+      type: "file",
+      required: false,
+      presentable: false,
+      hidden: false,
+      system: false,
+      maxSelect: 1,
+      maxSize: 1_048_576,
+      mime: ["text/plain"],
+      thumbs: [],
+    };
+    const fileCollection = await seedClient.collections.create({
+      ...scaffolds.base,
+      name: "mcp_m4_files",
+      listRule: "",
+      viewRule: "",
+      createRule: "@request.auth.id != ''",
+      updateRule: "@request.auth.id != ''",
+      deleteRule: "@request.auth.id != ''",
+      fields: [...scaffolds.base.fields, fileField],
+    });
+    const fileRecord = await seedClient.collection(fileCollection.name).create({});
+
+    const allowedDirectory = join(tempDirectory, "allowed");
+    await mkdir(allowedDirectory);
+    await writeFile(join(allowedDirectory, "source.txt"), "M4 file content");
+
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+    for (const key of ["PB_TOKEN", "PB_MCP_CONFIG", "PB_MCP_DATA_DIR", "PB_MCP_HTTP_TOKEN"]) {
+      delete env[key];
+    }
+    env.PB_URL = baseUrl;
+    env.PB_EMAIL = adminEmail;
+    env.PB_PASSWORD = adminPassword;
+    env.PB_MCP_MODE = "admin";
+    env.PB_MCP_TOOLSETS = "core,schema,records,auth,rules,files";
+    env.PB_MCP_STATE_DIR = join(tempDirectory, "m4-state");
+    env.PB_MCP_DATA_DIR = allowedDirectory;
+    env.PB_MCP_CONFIRMATION_SECRET = "m4-confirmation-secret-123456789";
+
+    m4Client = new Client({ name: "pocketbase-mcp-m4-integration", version: "1.0.0" });
+    await m4Client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("dist/index.js")],
+      env,
+    }));
+
+    const { tools } = await m4Client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
+      "pb_auth_methods",
+      "pb_user_create",
+      "pb_user_update",
+      "pb_user_request_verification",
+      "pb_user_request_password_reset",
+      "pb_user_request_email_change",
+      "pb_user_impersonate",
+      "pb_external_auths_list",
+      "pb_external_auth_unlink",
+      "pb_rules_get",
+      "pb_rules_set",
+      "pb_rules_audit",
+      "pb_rules_test",
+      "pb_file_upload",
+      "pb_file_url",
+      "pb_file_download",
+      "pb_file_remove",
+    ]));
+
+    const authMethods = await m4Client.callTool({
+      name: "pb_auth_methods",
+      arguments: { collection: authCollection.name },
+    });
+    expect(authMethods.isError).not.toBe(true);
+
+    const rulesGet = await m4Client.callTool({
+      name: "pb_rules_get",
+      arguments: { collection: authCollection.name },
+    });
+    expect(rulesGet.isError).not.toBe(true);
+    expect(rulesGet.structuredContent).toMatchObject({
+      data: {
+        collection: authCollection.name,
+        listRule: "",
+      },
+    });
+
+    const rulesAudit = await m4Client.callTool({
+      name: "pb_rules_audit",
+      arguments: {},
+    });
+    expect(rulesAudit.isError).not.toBe(true);
+    expect(rulesAudit.structuredContent).toMatchObject({
+      data: expect.arrayContaining([
+        expect.objectContaining({ collection: authCollection.name, authCollection: true }),
+      ]),
+    });
+
+    const rulesTest = await m4Client.callTool({
+      name: "pb_rules_test",
+      arguments: {
+        collection: authCollection.name,
+        action: "list",
+      },
+    });
+    expect(rulesTest.isError).not.toBe(true);
+    expect(rulesTest.structuredContent).toMatchObject({
+      data: { allowed: true, status: 200 },
+    });
+
+    const impersonatePreview = await m4Client.callTool({
+      name: "pb_user_impersonate",
+      arguments: {
+        collection: authCollection.name,
+        id: user.id,
+        duration: 60,
+      },
+    });
+    expect(impersonatePreview.isError).not.toBe(true);
+    const impersonateData = (impersonatePreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data;
+    expect(impersonateData.confirm_token).toBeTruthy();
+    const impersonated = await m4Client.callTool({
+      name: "pb_user_impersonate",
+      arguments: {
+        collection: authCollection.name,
+        id: user.id,
+        duration: 60,
+        confirm_token: impersonateData.confirm_token,
+      },
+    });
+    expect(impersonated.isError).not.toBe(true);
+    expect((impersonated.structuredContent as { data: { token: string } }).data.token).toBeTruthy();
+
+    const outsideUpload = await m4Client.callTool({
+      name: "pb_file_upload",
+      arguments: {
+        collection: fileCollection.name,
+        id: fileRecord.id,
+        field: "attachment",
+        sourcePath: join(tempDirectory, "outside.txt"),
+      },
+    });
+    expect(outsideUpload.isError).toBe(true);
+
+    await writeFile(join(tempDirectory, "outside.txt"), "outside");
+    const upload = await m4Client.callTool({
+      name: "pb_file_upload",
+      arguments: {
+        collection: fileCollection.name,
+        id: fileRecord.id,
+        field: "attachment",
+        sourcePath: "source.txt",
+        filename: "source.txt",
+      },
+    });
+    expect(upload.isError, JSON.stringify(upload)).not.toBe(true);
+    const uploadedRecord = await seedClient.collection(fileCollection.name).getOne(fileRecord.id);
+    const storedAttachment = uploadedRecord.attachment;
+    const actualFilename = Array.isArray(storedAttachment)
+      ? storedAttachment[0]
+      : typeof storedAttachment === "string"
+        ? storedAttachment
+        : undefined;
+    expect(actualFilename).toBeTruthy();
+
+    const publicUrl = await m4Client.callTool({
+      name: "pb_file_url",
+      arguments: {
+        collection: fileCollection.name,
+        id: fileRecord.id,
+        filename: actualFilename,
+        protected: false,
+      },
+    });
+    expect(publicUrl.isError).not.toBe(true);
+    expect((publicUrl.structuredContent as { data: { url: string } }).data.url).toContain(actualFilename);
+
+    const downloaded = await m4Client.callTool({
+      name: "pb_file_download",
+      arguments: {
+        collection: fileCollection.name,
+        id: fileRecord.id,
+        filename: actualFilename,
+        destinationPath: "downloaded.txt",
+      },
+    });
+    expect(downloaded.isError, JSON.stringify(downloaded)).not.toBe(true);
+    expect(readFileSync(join(allowedDirectory, "downloaded.txt"), "utf8")).toBe("M4 file content");
+
+    const removePreview = await m4Client.callTool({
+      name: "pb_file_remove",
+      arguments: {
+        collection: fileCollection.name,
+        id: fileRecord.id,
+        field: "attachment",
+        filename: actualFilename,
+      },
+    });
+    expect(removePreview.isError).not.toBe(true);
+    const removeData = (removePreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data;
+    const removed = await m4Client.callTool({
+      name: "pb_file_remove",
+      arguments: {
+        collection: fileCollection.name,
+        id: fileRecord.id,
+        field: "attachment",
+        filename: actualFilename,
+        confirm_token: removeData.confirm_token,
+      },
+    });
+    expect(removed.isError).not.toBe(true);
   });
 });

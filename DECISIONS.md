@@ -1,6 +1,6 @@
 # Implementation decisions
 
-- Follow the supplied milestone order. M0-M3 are complete; auth/rules/files and administrative toolsets remain intentionally unregistered.
+- Follow the supplied milestone order. M0-M4 are complete; administrative SQL/backups and later dev/transport toolsets remain intentionally unregistered.
 - Use `@modelcontextprotocol/server` 2.6.0 and `@modelcontextprotocol/client` 2.6.0, using the official v2 `serveStdio` entry point and Zod 4 object schemas.
 - Use PocketBase JS SDK 0.29.0 and support PocketBase server 0.43.3+. The integration test downloads the server release from `ganigeorgiev.com`, verifies the official `checksums.txt` SHA-256 entry, then provisions a disposable superuser before starting `serve`.
 - Keep `default` configured from environment variables and add named instances from `PB_MCP_CONFIG`; instance secrets are never included in health output.
@@ -14,6 +14,9 @@
 - M3 schema tools require admin mode and recheck the selected instance mode. Collection creation normalizes text fields and explicitly adds `created`/`updated` autodate fields for base collections.
 - Collection and field updates preserve existing field IDs. Replacing a collection fields array is treated as a field-removal operation and requires confirmation. Field type changes require confirmation; renames retain the existing ID and data.
 - Destructive M3 operations use the same durable HMAC confirmation mechanism as M2 and default to an automatic PocketBase backup. Field removal, collection truncation/deletion, index removal, and `deleteMissing` schema imports expose preview counts before execution.
+- M4 auth tools require the auth toolset and respect instance write/admin modes. `_superusers` management and impersonation remain admin-only; impersonation is confirmation-gated and returns a short-lived token from the one tool explicitly allowed to do so.
+- M4 rules tools use live collection definitions. `null` and `""` remain distinct: null is superusers-only and an empty string is public. Rules test uses real requests and reports allow/deny status explicitly.
+- M4 file tools use `PB_MCP_DATA_DIR` as their allowed root, resolving source/destination symlinks and rejecting traversal. File removal is confirmation-gated; protected URLs obtain a temporary PocketBase file token internally.
 
 ## Verified sources
 
