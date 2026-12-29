@@ -38,6 +38,10 @@ export class PocketBaseClient {
     return this.request(operation);
   }
 
+  async write<T>(operation: () => Promise<T>): Promise<T> {
+    return this.request(operation, true);
+  }
+
   private get authMethod(): "none" | "password" | "token" {
     if (this.config.token) return "token";
     if (this.config.email && this.config.password) return "password";

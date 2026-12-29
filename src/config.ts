@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import * as z from "zod/v4";
 
 export const modes = ["readonly", "write", "admin"] as const;
@@ -30,6 +31,8 @@ export interface AppConfig {
   instances: Record<string, PocketBaseInstance>;
   toolsets: Toolset[];
   dataDir?: string;
+  stateDir: string;
+  confirmationSecret?: string;
   httpToken?: string;
 }
 
@@ -106,6 +109,8 @@ const environmentSchema = z.object({
   PB_MCP_TOOLSETS: z.string().default("core,schema,records"),
   PB_MCP_CONFIG: z.string().optional(),
   PB_MCP_DATA_DIR: z.string().min(1).optional(),
+  PB_MCP_STATE_DIR: z.string().min(1).optional(),
+  PB_MCP_CONFIRMATION_SECRET: z.string().min(32).optional(),
   PB_MCP_HTTP_TOKEN: z.string().min(1).optional(),
 }).superRefine((env, context) => {
   if ((env.PB_EMAIL && !env.PB_PASSWORD) || (!env.PB_EMAIL && env.PB_PASSWORD)) {
@@ -195,6 +200,13 @@ export function loadConfig(
     instances,
     toolsets: enabledToolsets,
     ...(values.PB_MCP_DATA_DIR ? { dataDir: resolve(workingDirectory, values.PB_MCP_DATA_DIR) } : {}),
+    stateDir: resolve(
+      workingDirectory,
+      values.PB_MCP_STATE_DIR ?? join(homedir(), ".local", "state", "pocketbase-mcp"),
+    ),
+    ...(values.PB_MCP_CONFIRMATION_SECRET
+      ? { confirmationSecret: values.PB_MCP_CONFIRMATION_SECRET }
+      : {}),
     ...(values.PB_MCP_HTTP_TOKEN ? { httpToken: values.PB_MCP_HTTP_TOKEN } : {}),
   };
 }

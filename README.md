@@ -1,9 +1,8 @@
 # PocketBase MCP
 
 An MCP server for inspecting and operating PocketBase. This build completes M0
-and M1 and exposes only readonly health, schema, and record-inspection tools.
-Mutating and administrative tools are withheld until their required safety
-controls are implemented.
+through M2: readonly health, schema, and record inspection, plus guarded record
+writes. Schema and administrative mutations remain withheld.
 
 ## Requirements
 
@@ -57,6 +56,8 @@ Other supported settings:
 - `PB_MCP_MODE`: `readonly` (default), `write`, or `admin`
 - `PB_MCP_TOOLSETS`: comma-separated toolsets; defaults to `core,schema,records`
 - `PB_MCP_DATA_DIR`: local PocketBase project path for later dev tools
+- `PB_MCP_STATE_DIR`: persistent audit and confirmation state directory; defaults to `~/.local/state/pocketbase-mcp`
+- `PB_MCP_CONFIRMATION_SECRET`: stable secret of at least 32 characters, required for record deletes
 - `PB_MCP_HTTP_TOKEN`: reserved for the optional HTTP transport
 
 The core toolset is always enabled. Credentials are not returned by tools or
@@ -92,6 +93,33 @@ Point an MCP client at the local build:
 Record filters support PocketBase `{:placeholder}` parameters through
 `filterParams`; record and schema outputs redact secret-like fields, are marked
 as untrusted data, and are bounded to about 50,000 characters.
+
+## Record write tools (M2)
+
+Set `PB_MCP_MODE=write` to enable `pb_record_create`, `pb_record_update`,
+`pb_record_delete`, and `pb_records_batch` for configured instances in write or
+admin mode. The handlers enforce each selected instance's mode; writes to `_`
+system collections require admin mode. Readonly instances do not permit writes.
+
+Delete tools first return an impact preview and a five-minute, HMAC-signed
+`confirm_token` bound to the instance, arguments, and preview counts. The token
+is single-use across process restarts. Configure
+`PB_MCP_CONFIRMATION_SECRET` with a stable secret (32+ characters), and keep
+`PB_MCP_STATE_DIR` persistent so used tokens remain consumed. Cascade previews
+include cascaded record counts and file references; previews above 10,000
+records are refused rather than reported incompletely.
+
+Every attempted PocketBase record mutation is appended to `audit.jsonl` under
+the state directory, with secret-like argument fields redacted. Keep the state
+directory private. These confirmations help prevent mistakes, not a hostile
+agent; MCP client approval and instance modes remain the actual security boundary.
+
+`pb_records_batch` uses PocketBase's transactional batch API only. It checks
+live `batch.enabled` and `batch.maxRequests` settings and never falls back to
+separate writes. A batch that exceeds PocketBase's configured limit is rejected
+to preserve atomicity; delete batches contain only deletes so their cascade
+preview remains accurate. Enable batch support in PocketBase settings before
+using this tool.
 
 ## Tests
 

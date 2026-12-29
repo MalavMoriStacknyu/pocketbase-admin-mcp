@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:net";
@@ -23,6 +24,7 @@ let baseUrl: string;
 let recordId: string;
 let pocketBaseProcess: ChildProcess;
 let client: Client;
+let writeClient: Client | undefined;
 let serverStderr = "";
 
 function releasePlatform(): { os: string; arch: string } {
@@ -211,6 +213,7 @@ describe("PocketBase MCP stdio integration", () => {
 
   afterAll(async () => {
     if (client) await client.close();
+    if (writeClient) await writeClient.close();
     if (pocketBaseProcess && pocketBaseProcess.exitCode === null) {
       pocketBaseProcess.kill("SIGTERM");
       await Promise.race([
@@ -366,5 +369,263 @@ describe("PocketBase MCP stdio integration", () => {
         expect.objectContaining({ name: "mcp_test_posts", type: "base", recordCount: 1 }),
       ]),
     });
+  });
+
+  it("enforces write modes, delete confirmation, audit logging, and atomic batches", async () => {
+    const seedClient = new PocketBase(baseUrl);
+    await seedClient.collection("_superusers").authWithPassword(adminEmail, adminPassword);
+    const settings = await seedClient.settings.getAll();
+    const batchSettings = settings.batch as Record<string, unknown>;
+    expect(batchSettings.enabled).toBe(false);
+
+    const scaffolds = await seedClient.collections.getScaffolds();
+    const textField = (name: string) => ({
+      id: randomBytes(8).toString("hex"),
+      name,
+      type: "text",
+      required: false,
+      presentable: false,
+      unique: false,
+      options: { min: 0, max: 0, pattern: "" },
+    });
+    const parentCollection = await seedClient.collections.create({
+      ...scaffolds.base,
+      name: "mcp_test_parents",
+      fields: [...scaffolds.base.fields, textField("title")],
+    });
+    const childCollection = await seedClient.collections.create({
+      ...scaffolds.base,
+      name: "mcp_test_children",
+      fields: [
+        ...scaffolds.base.fields,
+        textField("title"),
+        {
+          id: randomBytes(8).toString("hex"),
+          name: "parent",
+          type: "relation",
+          required: false,
+          presentable: false,
+          collectionId: parentCollection.id,
+          cascadeDelete: true,
+          minSelect: 0,
+          maxSelect: 1,
+        },
+      ],
+    });
+    const parent = await seedClient.collection(parentCollection.name).create({ title: "Cascade parent" });
+    const child = await seedClient.collection(childCollection.name).create({
+      title: "Cascade child",
+      parent: parent.id,
+    });
+    const otherParent = await seedClient.collection(parentCollection.name).create({ title: "Other parent" });
+
+    const relationOverview = await client.callTool({ name: "pb_overview", arguments: {} });
+    const overviewCollections = (relationOverview.structuredContent as {
+      data: Array<{ name: string; relations: Array<{ field: string; collection: string }> }>;
+    }).data;
+    expect(overviewCollections.find((collection) => collection.name === childCollection.name)?.relations)
+      .toContainEqual({ field: "parent", collection: parentCollection.name });
+
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+    for (const key of ["PB_TOKEN", "PB_MCP_CONFIG", "PB_MCP_DATA_DIR", "PB_MCP_HTTP_TOKEN"]) {
+      delete env[key];
+    }
+    env.PB_URL = baseUrl;
+    env.PB_EMAIL = adminEmail;
+    env.PB_PASSWORD = adminPassword;
+    env.PB_MCP_MODE = "write";
+    env.PB_MCP_TOOLSETS = "core,schema,records";
+    env.PB_MCP_STATE_DIR = join(tempDirectory, "write-state");
+    env.PB_MCP_CONFIRMATION_SECRET = "integration-confirmation-secret-123456";
+
+    writeClient = new Client({ name: "pocketbase-mcp-write-integration", version: "1.0.0" });
+    await writeClient.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("dist/index.js")],
+      env,
+    }));
+
+    const { tools } = await writeClient.listTools();
+    expect(tools.map((tool) => tool.name)).toContain("pb_record_create");
+    expect(tools.map((tool) => tool.name)).toContain("pb_records_batch");
+
+    const created = await writeClient.callTool({
+      name: "pb_record_create",
+      arguments: {
+        collection: "mcp_test_posts",
+        data: { title: "M2 created", secretToken: "audit-secret-value" },
+      },
+    });
+    expect(created.isError, JSON.stringify(created)).not.toBe(true);
+    const createdRecordId = (created.structuredContent as { data: { id: string } }).data.id;
+    const updated = await writeClient.callTool({
+      name: "pb_record_update",
+      arguments: {
+        collection: "mcp_test_posts",
+        id: createdRecordId,
+        data: { title: "M2 updated directly" },
+      },
+    });
+    expect(updated.isError).not.toBe(true);
+
+    const blockedSystemWrite = await writeClient.callTool({
+      name: "pb_record_create",
+      arguments: { collection: "_superusers", data: {} },
+    });
+    expect(blockedSystemWrite.isError).toBe(true);
+    expect(blockedSystemWrite.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("require admin mode"),
+    });
+
+    const disabledBatch = await writeClient.callTool({
+      name: "pb_records_batch",
+      arguments: {
+        requests: [{
+          action: "create",
+          collection: "mcp_test_posts",
+          data: { title: "Should not be created" },
+        }],
+      },
+    });
+    expect(disabledBatch.isError).toBe(true);
+    expect(disabledBatch.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("batch API is disabled"),
+    });
+
+    await seedClient.settings.update({
+      batch: { ...batchSettings, enabled: true, maxRequests: 10 },
+    });
+    const batch = await writeClient.callTool({
+      name: "pb_records_batch",
+      arguments: {
+        requests: [
+          {
+            action: "create",
+            collection: "mcp_test_posts",
+            data: { title: "Batch created" },
+          },
+          {
+            action: "update",
+            collection: "mcp_test_posts",
+            id: recordId,
+            data: { title: "Batch updated" },
+          },
+        ],
+      },
+    });
+    expect(batch.isError).not.toBe(true);
+    expect(batch.structuredContent).toMatchObject({
+      data: [{ status: 200 }, { status: 200 }],
+    });
+
+    const beforeFailedBatch = await seedClient.collection("mcp_test_posts").getList(1, 1, {
+      fields: "id",
+      skipTotal: false,
+    });
+    const failedBatch = await writeClient.callTool({
+      name: "pb_records_batch",
+      arguments: {
+        requests: [
+          {
+            action: "create",
+            collection: "mcp_test_posts",
+            data: { title: "Must roll back" },
+          },
+          {
+            action: "update",
+            collection: "mcp_test_posts",
+            id: "missing-record-id",
+            data: { title: "No record" },
+          },
+        ],
+      },
+    });
+    expect(failedBatch.isError).toBe(true);
+    const afterFailedBatch = await seedClient.collection("mcp_test_posts").getList(1, 1, {
+      fields: "id",
+      skipTotal: false,
+    });
+    expect(afterFailedBatch.totalItems).toBe(beforeFailedBatch.totalItems);
+
+    const preview = await writeClient.callTool({
+      name: "pb_record_delete",
+      arguments: { collection: parentCollection.name, id: parent.id },
+    });
+    expect(preview.isError).not.toBe(true);
+    const previewData = (preview.structuredContent as {
+      data: { affectedRecords: number; recordsByCollection: Record<string, number>; confirm_token: string };
+    }).data;
+    expect(previewData.affectedRecords).toBe(2);
+    expect(previewData.recordsByCollection).toMatchObject({
+      [parentCollection.name]: 1,
+      [childCollection.name]: 1,
+    });
+    expect(previewData.confirm_token).toBeTruthy();
+
+    const wrongTarget = await writeClient.callTool({
+      name: "pb_record_delete",
+      arguments: {
+        collection: parentCollection.name,
+        id: otherParent.id,
+        confirm_token: previewData.confirm_token,
+      },
+    });
+    expect(wrongTarget.isError).toBe(true);
+    expect(wrongTarget.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("does not match"),
+    });
+
+    const deleted = await writeClient.callTool({
+      name: "pb_record_delete",
+      arguments: {
+        collection: parentCollection.name,
+        id: parent.id,
+        confirm_token: previewData.confirm_token,
+      },
+    });
+    expect(deleted.isError).not.toBe(true);
+    await expect(seedClient.collection(childCollection.name).getOne(child.id)).rejects.toMatchObject({
+      status: 404,
+    });
+
+    const batchParent = await seedClient.collection(parentCollection.name).create({ title: "Batch cascade parent" });
+    const batchChild = await seedClient.collection(childCollection.name).create({
+      title: "Batch cascade child",
+      parent: batchParent.id,
+    });
+    const batchDeletePreview = await writeClient.callTool({
+      name: "pb_records_batch",
+      arguments: {
+        requests: [{ action: "delete", collection: parentCollection.name, id: batchParent.id }],
+      },
+    });
+    expect(batchDeletePreview.isError).not.toBe(true);
+    const batchPreviewData = (batchDeletePreview.structuredContent as {
+      data: { affectedRecords: number; confirm_token: string };
+    }).data;
+    expect(batchPreviewData.affectedRecords).toBe(2);
+    const batchDelete = await writeClient.callTool({
+      name: "pb_records_batch",
+      arguments: {
+        requests: [{ action: "delete", collection: parentCollection.name, id: batchParent.id }],
+        confirm_token: batchPreviewData.confirm_token,
+      },
+    });
+    expect(batchDelete.isError).not.toBe(true);
+    await expect(seedClient.collection(childCollection.name).getOne(batchChild.id)).rejects.toMatchObject({
+      status: 404,
+    });
+
+    const audit = readFileSync(join(tempDirectory, "write-state", "audit.jsonl"), "utf8");
+    expect(audit).toContain('"tool":"pb_record_create"');
+    expect(audit).toContain("[REDACTED]");
+    expect(audit).not.toContain("audit-secret-value");
+
+    await seedClient.settings.update({ batch: batchSettings });
   });
 });

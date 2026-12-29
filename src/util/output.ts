@@ -13,6 +13,7 @@ export const toolOutputSchema = z.object({
 
 function isSecretKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (normalized === "confirmtoken") return false;
   return normalized.includes("password") ||
     normalized.includes("token") ||
     normalized.includes("secret") ||

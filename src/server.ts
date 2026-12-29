@@ -3,6 +3,7 @@ import * as z from "zod/v4";
 import type { AppConfig } from "./config.js";
 import { PocketBaseClient } from "./pb/client.js";
 import { pocketBaseErrorMessage } from "./pb/errors.js";
+import { registerRecordWriteTools } from "./tools/record-writes.js";
 import { toolOutputSchema, toolResult } from "./util/output.js";
 
 const healthOutputSchema = z.object({
@@ -186,7 +187,7 @@ export function createServer(config: AppConfig): McpServer {
                 .filter((field) => field.type === "relation")
                 .map((field) => ({
                   field: field.name,
-                  collection: namesById.get(field.options.collectionId) ?? field.options.collectionId,
+                  collection: namesById.get(field.collectionId) ?? field.collectionId,
                 })),
             });
           }
@@ -362,5 +363,6 @@ export function createServer(config: AppConfig): McpServer {
     );
   }
 
+  registerRecordWriteTools(server, config, clients);
   return server;
 }

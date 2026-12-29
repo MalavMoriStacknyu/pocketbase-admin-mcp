@@ -16,6 +16,12 @@ describe("PocketBase tool output", () => {
     });
   });
 
+  it("preserves the one-time confirmation token returned to the caller", () => {
+    expect(toolResult("Preview", { confirm_token: "one-time-token" }).structuredContent.data)
+      .toEqual({ confirm_token: "one-time-token" });
+    expect(redactSecrets({ access_token: "hidden" })).toEqual({ access_token: "[REDACTED]" });
+  });
+
   it("trims oversized list results and reports how to continue", () => {
     const result = toolResult("Loaded page", {
       page: 2,
