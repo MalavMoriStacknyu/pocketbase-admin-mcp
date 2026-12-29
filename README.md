@@ -75,6 +75,7 @@ Keep this file private and out of version control if it contains credentials.
 Other supported settings:
 
 - `PB_MCP_MODE`: `readonly` (default), `write`, or `admin`
+- `PB_MCP_ALLOW_REMOTE_WRITES`: set to `true` to allow `write` or `admin` on a non-localhost server
 - `PB_MCP_TOOLSETS`: comma-separated toolsets; defaults to `core,schema,records`
 - `PB_MCP_DATA_DIR`: local PocketBase project path for later dev tools
 - `PB_MCP_STATE_DIR`: persistent audit and confirmation state directory; defaults to `~/.local/state/pocketbase-mcp`
@@ -256,18 +257,16 @@ on loopback; network-interface binding is rejected.
 
 ## Docker
 
-Build and run the server with the HTTP transport:
+Build the image and run it over stdio. Host networking (Linux) lets the
+container reach a PocketBase on `127.0.0.1`; otherwise use an HTTPS `PB_URL`.
+The HTTP transport binds to loopback inside the container, so publishing a port
+with `-p` does not work.
 
 ```sh
 docker build -t pocketbase-mcp .
-docker run --rm \
-  -e PB_URL=http://host.docker.internal:8090 \
+docker run -i --rm --network host \
+  -e PB_URL=http://127.0.0.1:8090 \
   -e PB_TOKEN=your-superuser-token \
-  -e PB_MCP_TRANSPORT=http \
-  -e PB_MCP_HTTP_HOST=127.0.0.1 \
-  -e PB_MCP_HTTP_PORT=8080 \
-  -e PB_MCP_HTTP_TOKEN=replace-with-a-long-random-secret \
-  -p 127.0.0.1:8080:8080 \
   pocketbase-mcp
 ```
 
@@ -289,6 +288,7 @@ docker run --rm \
 - Use a static superuser impersonate token or password login only as required.
 - Keep `PB_MCP_CONFIRMATION_SECRET` and `PB_MCP_STATE_DIR` private and stable.
 - Confirmation tokens protect against mistakes, not a hostile MCP agent.
+  They are not human approval: the model receives the token and can use it right away.
 - MCP client approval and instance modes are the real authorization boundary.
 - Credentials are never printed by normal tools or written to the audit log.
 - HTTP binds locally by default and requires a bearer token plus Host/Origin

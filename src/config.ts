@@ -120,6 +120,7 @@ const environmentSchema = z.object({
   PB_PASSWORD: z.string().min(1).optional(),
   PB_MCP_MODE: modeSchema.default("readonly"),
   PB_MCP_TOOLSETS: z.string().default("core,schema,records"),
+  PB_MCP_ALLOW_REMOTE_WRITES: z.enum(["true", "false"]).default("false"),
   PB_MCP_CONFIG: z.string().optional(),
   PB_MCP_DATA_DIR: z.string().min(1).optional(),
   PB_MCP_STATE_DIR: z.string().min(1).optional(),
@@ -214,6 +215,17 @@ export function loadConfig(
       ...instance,
       mode: instance.mode ?? values.PB_MCP_MODE,
     };
+  }
+
+  // A model can confirm its own deletes, so writing to a remote server is an explicit choice.
+  if (values.PB_MCP_ALLOW_REMOTE_WRITES !== "true") {
+    for (const [name, instance] of Object.entries(instances)) {
+      if (instance.mode !== "readonly" && !isLoopbackHostname(new URL(instance.url).hostname)) {
+        throw new Error(
+          `Instance "${name}" is remote and in ${instance.mode} mode. Use readonly, or set PB_MCP_ALLOW_REMOTE_WRITES=true.`,
+        );
+      }
+    }
   }
 
   let enabledToolsets: Toolset[];

@@ -42,6 +42,12 @@ describe("loadConfig", () => {
       .toThrow("HTTP only for localhost");
   });
 
+  it("blocks writes to remote instances unless explicitly allowed", () => {
+    const env = { PB_URL: "https://pocketbase.example.invalid", PB_MCP_MODE: "write" };
+    expect(() => loadConfig(env)).toThrow("PB_MCP_ALLOW_REMOTE_WRITES");
+    expect(loadConfig({ ...env, PB_MCP_ALLOW_REMOTE_WRITES: "true" }).instances.default.mode).toBe("write");
+  });
+
   it("loads named instances without exposing credentials through health configuration", () => {
     const directory = mkdtempSync(join(tmpdir(), "pocketbase-mcp-config-"));
     tempDirectories.push(directory);

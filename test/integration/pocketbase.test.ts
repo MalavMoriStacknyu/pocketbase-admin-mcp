@@ -908,6 +908,24 @@ describe("PocketBase MCP stdio integration", () => {
     });
     expect(importPreview.isError).not.toBe(true);
 
+    // Importing fields without ids must keep the column data.
+    const beforeImport = await seedClient.collection("mcp_m3_posts").getOne(record.id);
+    const current = await seedClient.collections.getOne("mcp_m3_posts");
+    const imported = await schemaClient.callTool({
+      name: "pb_schema_import",
+      arguments: {
+        collections: [{
+          ...current,
+          fields: current.fields.map(({ id, ...field }) => field.system ? { id, ...field } : field),
+        }],
+        dry_run: false,
+      },
+    });
+    expect(imported.isError, JSON.stringify(imported)).not.toBe(true);
+    const afterImport = await seedClient.collection("mcp_m3_posts").getOne(record.id);
+    expect(beforeImport.slug).toBe("preserve-this-value");
+    expect(afterImport.slug).toBe("preserve-this-value");
+
     const truncatePreview = await schemaClient.callTool({
       name: "pb_collection_truncate",
       arguments: { collection: "mcp_m3_posts", create_backup: false },
@@ -1081,6 +1099,22 @@ describe("PocketBase MCP stdio integration", () => {
     expect(rulesTest.structuredContent).toMatchObject({
       data: { allowed: true, status: 200 },
     });
+
+    // Write mode must not reach _superusers through its collection id.
+    const superusers = await seedClient.collections.getOne("_superusers");
+    const limitedClient = new Client({ name: "pocketbase-mcp-write-rules", version: "1.0.0" });
+    await limitedClient.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("dist/index.js")],
+      env: { ...env, PB_MCP_MODE: "write" },
+    }));
+    const superuserTest = await limitedClient.callTool({
+      name: "pb_rules_test",
+      arguments: { collection: superusers.id, action: "list" },
+    });
+    await limitedClient.close();
+    expect(superuserTest.isError).toBe(true);
+    expect(JSON.stringify(superuserTest.content)).toContain("cannot target _superusers");
 
     const impersonatePreview = await m4Client.callTool({
       name: "pb_user_impersonate",
