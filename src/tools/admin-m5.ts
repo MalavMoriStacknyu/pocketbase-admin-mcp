@@ -29,6 +29,17 @@ const destructiveAnnotations = {
 
 const instanceInput = z.string().min(1).max(63).optional();
 
+function sensitiveSettingKeys(settings: Record<string, unknown>): string[] {
+  const sensitive = [
+    "smtp", "s3", "oauth2", "mfa", "otp", "auth", "password", "secret",
+    "token", "email", "backup", "cors", "batch", "security",
+  ];
+  return Object.keys(settings).filter((key) => {
+    const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return sensitive.some((needle) => normalized.includes(needle));
+  });
+}
+
 function toolError(message: string) {
   return {
     content: [{ type: "text" as const, text: message }],
@@ -168,11 +179,12 @@ export function registerAdminTools(
         instance: instanceInput,
         settings: z.record(z.string(), z.unknown()),
         dry_run: z.boolean().default(false),
+        confirm_token: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: writeAnnotations,
     },
-    async ({ instance, settings, dry_run }) => {
+    async ({ instance, settings, dry_run, confirm_token }) => {
       try {
         const { name, client } = instanceClient(clients, instance);
         if (JSON.stringify(settings).includes("[REDACTED]")) {
@@ -182,8 +194,38 @@ export function registerAdminTools(
           return toolResult("Settings update dry run", {
             action: "update",
             settings,
+            sensitiveKeys: sensitiveSettingKeys(settings),
             wouldMutate: true,
           });
+        }
+        const sensitiveKeys = sensitiveSettingKeys(settings);
+        if (sensitiveKeys.length > 0) {
+          const args = { settings };
+          const preview = { sensitiveKeys };
+          if (!confirm_token) {
+            return toolResult("Sensitive settings change preview; call again with confirm_token.", {
+              action: "preview",
+              ...preview,
+              confirm_token: createConfirmation(
+                config.confirmationSecret,
+                name,
+                "pb_settings_update",
+                args,
+                preview,
+              ),
+            });
+          }
+          await consumeConfirmation(
+            config.stateDir,
+            config.confirmationSecret,
+            confirm_token,
+            name,
+            "pb_settings_update",
+            args,
+            preview,
+          );
+        } else if (confirm_token) {
+          throw new Error("confirm_token is only accepted for sensitive settings changes.");
         }
         return audited(config, client, name, "pb_settings_update", { settings }, () =>
           client.pb.settings.update(settings));

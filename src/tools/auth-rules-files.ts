@@ -143,6 +143,11 @@ function broadWriteRule(collection: Record<string, unknown>): string[] {
     .map((key) => key);
 }
 
+function publicRuleFields(collection: Record<string, unknown>): string[] {
+  return ["listRule", "viewRule", "createRule", "updateRule", "deleteRule", "authRule", "manageRule"]
+    .filter((key) => collection[key] === "");
+}
+
 export function registerAuthRulesFileTools(
   server: McpServer,
   config: AppConfig,
@@ -512,25 +517,58 @@ export function registerAuthRulesFileTools(
             manageRule: z.string().nullable().optional(),
           }),
           dry_run: z.boolean().default(false),
+          confirm_token: z.string().min(1).max(4096).optional(),
         }),
         outputSchema: toolOutputSchema,
         annotations: destructiveAnnotations,
       },
-      async ({ instance, collection, rules, dry_run }) => {
+      async ({ instance, collection, rules, dry_run, confirm_token }) => {
         try {
           const { name, client } = instanceClient(clients, instance, "admin");
           const existing = await client.read(() =>
             client.pb.collections.getOne(collection));
           const body = { ...existing, ...rules };
+          const previousPublic = publicRuleFields(existing as unknown as Record<string, unknown>);
+          const requestedPublic = publicRuleFields(body);
+          const publicExposureChanged =
+            previousPublic.join(",") !== requestedPublic.join(",");
           if (dry_run) {
             return toolResult("Rules update dry run", {
               action: "set-rules",
               collection,
-              // SAFETY: SDK models are plain JSON objects.
-              previous: broadWriteRule(existing as unknown as Record<string, unknown>),
-              requestedPublicWrites: broadWriteRule(body),
+              previousPublic,
+              requestedPublic,
+              publicExposureChanged,
               wouldMutate: true,
             });
+          }
+          if (publicExposureChanged) {
+            const args = { collection, rules };
+            const preview = { collection, previousPublic, requestedPublic };
+            if (!confirm_token) {
+              return toolResult("Public rules change preview; call again with confirm_token.", {
+                action: "preview",
+                ...preview,
+                confirm_token: createConfirmation(
+                  config.confirmationSecret,
+                  name,
+                  "pb_rules_set",
+                  args,
+                  preview,
+                ),
+              });
+            }
+            await consumeConfirmation(
+              config.stateDir,
+              config.confirmationSecret,
+              confirm_token,
+              name,
+              "pb_rules_set",
+              args,
+              preview,
+            );
+          } else if (confirm_token) {
+            throw new Error("confirm_token is only accepted for public rules changes.");
           }
           return auditedWrite(config, client, name, "pb_rules_set", { collection, rules }, () =>
             client.pb.collections.update(existing.id, body));
@@ -602,6 +640,10 @@ export function registerAuthRulesFileTools(
           if (target.name === "_superusers") throw new Error("pb_rules_test cannot target _superusers.");
           if (["create", "update", "delete"].includes(action) && !allowMutations) {
             throw new Error("Write-rule tests require allowMutations:true for a disposable instance.");
+          }
+          if (["create", "update", "delete"].includes(action) &&
+              client.config.disposable !== true) {
+            throw new Error("Write-rule tests require PB_MCP_DISPOSABLE=true or disposable:true for this instance.");
           }
 
           let testClient: PocketBase;

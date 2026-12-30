@@ -1159,6 +1159,29 @@ describe("PocketBase MCP stdio integration", () => {
       ]),
     });
 
+    const publicRulesPreview = await m4Client.callTool({
+      name: "pb_rules_set",
+      arguments: {
+        collection: authCollection.name,
+        rules: { listRule: "id != ''" },
+        dry_run: false,
+      },
+    });
+    expect(publicRulesPreview.isError).not.toBe(true);
+    expect(JSON.stringify(publicRulesPreview)).toContain("confirm_token");
+
+    const blockedMutationTest = await m4Client.callTool({
+      name: "pb_rules_test",
+      arguments: {
+        collection: authCollection.name,
+        action: "create",
+        allowMutations: true,
+        data: { email: "blocked@example.invalid", password: "password123", passwordConfirm: "password123" },
+      },
+    });
+    expect(blockedMutationTest.isError).toBe(true);
+    expect(JSON.stringify(blockedMutationTest)).toContain("PB_MCP_DISPOSABLE=true");
+
     const rulesTest = await m4Client.callTool({
       name: "pb_rules_test",
       arguments: {
@@ -1353,6 +1376,16 @@ describe("PocketBase MCP stdio integration", () => {
     expect(settings.structuredContent).toMatchObject({
       data: expect.objectContaining({ batch: expect.any(Object) }),
     });
+
+    const sensitiveSettingsPreview = await m5Client.callTool({
+      name: "pb_settings_update",
+      arguments: {
+        settings: { smtp: { enabled: true } },
+        dry_run: false,
+      },
+    });
+    expect(sensitiveSettingsPreview.isError).not.toBe(true);
+    expect(JSON.stringify(sensitiveSettingsPreview)).toContain("confirm_token");
 
     const logs = await m5Client.callTool({
       name: "pb_logs_list",

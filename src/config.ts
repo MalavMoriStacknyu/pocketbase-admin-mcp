@@ -29,6 +29,7 @@ export interface PocketBaseInstance {
   password?: string;
   allowTools?: string[];
   denyTools?: string[];
+  disposable?: boolean;
 }
 
 export interface AppConfig {
@@ -83,6 +84,7 @@ const instanceFileSchema = z.object({
   mode: modeSchema.optional(),
   allowTools: toolPatternSchema,
   denyTools: toolPatternSchema,
+  disposable: z.boolean().optional(),
 }).strict().superRefine((instance, context) => {
   if ((instance.email && !instance.password) || (!instance.email && instance.password)) {
     context.addIssue({
@@ -135,6 +137,7 @@ const environmentSchema = z.object({
   PB_MCP_TOOLSETS: z.string().default("core,schema,records"),
   PB_MCP_ALLOW_TOOLS: z.string().optional(),
   PB_MCP_DENY_TOOLS: z.string().optional(),
+  PB_MCP_DISPOSABLE: z.enum(["true", "false"]).default("false"),
   PB_MCP_ALLOW_REMOTE_WRITES: z.enum(["true", "false"]).default("false"),
   PB_MCP_CONFIG: z.string().optional(),
   PB_MCP_DATA_DIR: z.string().min(1).optional(),
@@ -245,12 +248,16 @@ export function loadConfig(
       ...(parseToolPatterns(values.PB_MCP_DENY_TOOLS)
         ? { denyTools: parseToolPatterns(values.PB_MCP_DENY_TOOLS) }
         : {}),
+      ...(values.PB_MCP_DISPOSABLE === "true" ? { disposable: true } : {}),
     },
   };
   for (const [name, instance] of Object.entries(fileInstances)) {
     instances[name] = {
       ...instance,
       mode: instance.mode ?? values.PB_MCP_MODE,
+      ...(instance.disposable === true || values.PB_MCP_DISPOSABLE === "true"
+        ? { disposable: true }
+        : {}),
     };
   }
 

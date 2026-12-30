@@ -79,6 +79,7 @@ Other supported settings:
 - `PB_MCP_TOOLSETS`: comma-separated toolsets; defaults to `core,schema,records`
 - `PB_MCP_ALLOW_TOOLS`: optional comma-separated tool allowlist; exact names and `*`/`?` patterns are supported
 - `PB_MCP_DENY_TOOLS`: optional comma-separated tool denylist; deny rules take precedence
+- `PB_MCP_DISPOSABLE`: set to `true` to permit write-rule mutation tests for the default instance
 - `PB_MCP_DATA_DIR`: local PocketBase project path for later dev tools
 - `PB_MCP_STATE_DIR`: persistent audit and confirmation state directory; defaults to `~/.local/state/pocketbase-mcp`
 - `PB_MCP_CONFIRMATION_SECRET`: stable secret of at least 32 characters, required for record deletes
@@ -112,7 +113,8 @@ Named instances can also set `allowTools` and `denyTools`:
       "url": "https://pb.example.com",
       "mode": "readonly",
       "allowTools": ["pb_health", "pb_overview", "pb_records_*"],
-      "denyTools": ["*_delete", "*_batch"]
+      "denyTools": ["*_delete", "*_batch"],
+      "disposable": false
     }
   }
 }

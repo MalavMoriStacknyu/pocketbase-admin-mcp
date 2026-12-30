@@ -76,8 +76,20 @@ export async function consumeConfirmation(
   if (!payload || !encodedSignature || extra !== undefined) {
     throw new Error("Invalid confirmation token.");
   }
+  let payloadBuffer: Buffer;
+  try {
+    payloadBuffer = Buffer.from(payload, "base64url");
+  } catch {
+    throw new Error("Invalid confirmation token.");
+  }
+  if (payloadBuffer.toString("base64url") !== payload) {
+    throw new Error("Invalid confirmation token.");
+  }
 
   const suppliedSignature = Buffer.from(encodedSignature, "base64url");
+  if (suppliedSignature.toString("base64url") !== encodedSignature) {
+    throw new Error("Invalid confirmation token.");
+  }
   const expectedSignature = signature(secret, payload);
   if (
     suppliedSignature.length !== expectedSignature.length ||

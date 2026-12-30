@@ -33,6 +33,11 @@ describe("loadConfig", () => {
     expect(config.denyTools).toEqual(["pb_record_delete"]);
   });
 
+  it("marks only explicitly disposable instances", () => {
+    expect(loadConfig({}).instances.default.disposable).toBeUndefined();
+    expect(loadConfig({ PB_MCP_DISPOSABLE: "true" }).instances.default.disposable).toBe(true);
+  });
+
   it("rejects mixed or incomplete authentication credentials", () => {
     expect(() => loadConfig({ PB_TOKEN: "static-token", PB_EMAIL: "admin@example.invalid", PB_PASSWORD: "password" }))
       .toThrow("Set either PB_TOKEN or PB_EMAIL/PB_PASSWORD, not both");
