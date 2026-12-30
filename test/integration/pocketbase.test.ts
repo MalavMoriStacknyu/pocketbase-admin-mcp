@@ -1580,6 +1580,7 @@ describe("PocketBase MCP stdio integration", () => {
     const { tools } = await m6Client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
       "pb_types_generate",
+      "pb_migrations_list",
       "pb_migration_create",
       "pb_hook_scaffold",
       "pb_client_snippet",
@@ -1612,6 +1613,15 @@ describe("PocketBase MCP stdio integration", () => {
     expect(types.isError).not.toBe(true);
     expect(readFileSync(join(devDirectory, "pocketbase-types.ts"), "utf8"))
       .toContain("export interface");
+
+    const migrations = await m6Client.callTool({
+      name: "pb_migrations_list",
+      arguments: {},
+    });
+    expect(migrations.isError).not.toBe(true);
+    expect(migrations.structuredContent).toMatchObject({
+      data: { directory: "pb_migrations", count: expect.any(Number) },
+    });
 
     const snippet = await m6Client.callTool({
       name: "pb_client_snippet",

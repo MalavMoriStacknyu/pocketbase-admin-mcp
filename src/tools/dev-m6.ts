@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { constants } from "node:fs";
-import { open, readFile, realpath } from "node:fs/promises";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { join } from "node:path";
 import * as z from "zod/v4";
 import { EventSource } from "eventsource";
 import type { AppConfig } from "../config.js";
@@ -8,7 +9,7 @@ import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
-import { prepareWritePath } from "../util/paths.js";
+import { isWithin, prepareWritePath } from "../util/paths.js";
 
 const readAnnotations = {
   readOnlyHint: true,
@@ -56,6 +57,45 @@ function dataRoot(config: AppConfig): string {
 async function resolveInside(config: AppConfig, path: string): Promise<string> {
   const root = await realpath(dataRoot(config));
   return prepareWritePath(root, path, "Dev file paths must resolve inside PB_MCP_DATA_DIR.");
+}
+
+export interface LocalDevFile {
+  name: string;
+  path: string;
+  size: number;
+  modifiedAt: string;
+}
+
+export async function listLocalDevFiles(
+  config: AppConfig,
+  directory: "pb_migrations" | "pb_hooks",
+): Promise<LocalDevFile[]> {
+  const root = await realpath(dataRoot(config));
+  const directoryPath = join(root, directory);
+  let entries;
+  try {
+    entries = await readdir(directoryPath, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+
+  const files: LocalDevFile[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const resolved = await realpath(join(directoryPath, entry.name));
+    if (!isWithin(root, resolved)) {
+      throw new Error(`Dev file "${resolved}" resolves outside PB_MCP_DATA_DIR.`);
+    }
+    const info = await stat(resolved);
+    files.push({
+      name: entry.name,
+      path: resolved,
+      size: info.size,
+      modifiedAt: info.mtime.toISOString(),
+    });
+  }
+  return files.sort((left, right) => left.name.localeCompare(right.name));
 }
 
 function tsType(field: Record<string, unknown>): string {
@@ -142,6 +182,28 @@ export function registerDevTools(
 ): void {
   if (!config.toolsets.includes("dev")) return;
   Reflect.set(globalThis, "EventSource", EventSource);
+
+  server.registerTool(
+    "pb_migrations_list",
+    {
+      description: "List JS migration files inside PB_MCP_DATA_DIR/pb_migrations.",
+      inputSchema: z.object({}),
+      outputSchema: toolOutputSchema,
+      annotations: readAnnotations,
+    },
+    async () => {
+      try {
+        const files = await listLocalDevFiles(config, "pb_migrations");
+        return toolResult("Local PocketBase migration files", {
+          directory: "pb_migrations",
+          count: files.length,
+          files,
+        });
+      } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
 
   server.registerTool(
     "pb_types_generate",

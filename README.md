@@ -278,7 +278,8 @@ treat a `SELECT` prefix as authorization. Backup files are restricted to
 ## Dev tools, resources, prompts, and HTTP (M6)
 
 Enable the `dev` toolset for `pb_types_generate`, `pb_migration_create`,
-`pb_hook_scaffold`, `pb_client_snippet`, `pb_realtime_watch`, and `pb_docs_search`.
+`pb_migrations_list`, `pb_hook_scaffold`, `pb_client_snippet`,
+`pb_realtime_watch`, and `pb_docs_search`.
 `pb_realtime_watch` subscribes to a collection or record for at most 60 seconds,
 caps returned events, and unsubscribes automatically. System collections cannot
 be watched. Dev file writes
