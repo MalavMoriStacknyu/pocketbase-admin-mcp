@@ -264,7 +264,7 @@ Resources and prompts are extras. Everything essential must also work through to
 ## 13. Definition of done
 
 - [ ] Lint, type check and all tests pass in CI on Linux, macOS and Windows
-- [ ] `npx @your-scope/pocketbase-mcp` starts with only `PB_URL` and `PB_TOKEN` set (replace @your-scope with your own: the unscoped npm name pocketbase-mcp is already taken)
+- [ ] `npx pocketbase-admin-mcp` starts with only `PB_URL` and `PB_TOKEN` set (`pocketbase-mcp` is already taken)
 - [ ] README lists every tool, its mode and toolset, generated from code
 - [ ] README covers setup for Claude Desktop, Claude Code, Cursor and VS Code
 - [ ] README has a security section that says not to point `admin` mode at production
@@ -277,7 +277,7 @@ Example stdio client config:
   "mcpServers": {
     "pocketbase": {
       "command": "npx",
-      "args": ["-y", "@your-scope/pocketbase-mcp"],
+      "args": ["-y", "pocketbase-admin-mcp"],
       "env": {
         "PB_URL": "http://127.0.0.1:8090",
         "PB_TOKEN": "your-superuser-token",
