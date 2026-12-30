@@ -2,6 +2,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { AppConfig } from "./config.js";
 import { PocketBaseClient } from "./pb/client.js";
+import { isToolAllowed } from "./safety/tool-policy.js";
 import { redactSecrets } from "./util/output.js";
 
 export function registerM6Extras(
@@ -30,7 +31,17 @@ export function registerM6Extras(
     }),
   );
 
-  server.registerResource(
+  // A resource is readable only where the matching tool would be.
+  function resourceClient(instance: string, tool: string) {
+    const client = clients.get(instance);
+    if (!client) throw new Error(`Unknown PocketBase instance "${instance}".`);
+    if (!isToolAllowed(config, instance, tool)) {
+      throw new Error(`Blocked for instance "${instance}" by MCP tool policy (${tool}).`);
+    }
+    return client;
+  }
+
+  if (config.toolsets.includes("schema")) server.registerResource(
     "PocketBase instance schema",
     new ResourceTemplate("pocketbase://{instance}/schema", { list: undefined }),
     {
@@ -40,8 +51,7 @@ export function registerM6Extras(
     },
     async (uri, variables) => {
       const name = String(variables.instance ?? "default");
-      const client = clients.get(name);
-      if (!client) throw new Error(`Unknown PocketBase instance "${name}".`);
+      const client = resourceClient(name, "pb_collections_list");
       const collections = await client.read(() =>
         client.pb.collections.getFullList({ sort: "name" }));
       return {
@@ -54,7 +64,7 @@ export function registerM6Extras(
     },
   );
 
-  server.registerResource(
+  if (config.toolsets.includes("schema")) server.registerResource(
     "PocketBase collection",
     new ResourceTemplate("pocketbase://{instance}/collections/{name}", { list: undefined }),
     {
@@ -65,8 +75,7 @@ export function registerM6Extras(
     async (uri, variables) => {
       const instance = String(variables.instance ?? "default");
       const collectionName = String(variables.name);
-      const client = clients.get(instance);
-      if (!client) throw new Error(`Unknown PocketBase instance "${instance}".`);
+      const client = resourceClient(instance, "pb_collection_get");
       const collection = await client.read(() =>
         client.pb.collections.getOne(collectionName));
       return {
@@ -79,7 +88,7 @@ export function registerM6Extras(
     },
   );
 
-  server.registerResource(
+  if (config.toolsets.includes("rules")) server.registerResource(
     "PocketBase rules",
     new ResourceTemplate("pocketbase://{instance}/rules", { list: undefined }),
     {
@@ -89,8 +98,7 @@ export function registerM6Extras(
     },
     async (uri, variables) => {
       const instance = String(variables.instance ?? "default");
-      const client = clients.get(instance);
-      if (!client) throw new Error(`Unknown PocketBase instance "${instance}".`);
+      const client = resourceClient(instance, "pb_rules_get");
       const collections = await client.read(() =>
         client.pb.collections.getFullList({ sort: "name" }));
       const rules = collections.map((collection) => ({

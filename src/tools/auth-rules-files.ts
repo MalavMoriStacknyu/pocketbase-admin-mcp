@@ -1,7 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { constants } from "node:fs";
-import { open, readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { openAsBlob } from "node:fs";
+import { realpath } from "node:fs/promises";
 import PocketBase from "pocketbase";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
@@ -9,89 +8,22 @@ import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
-import { isWithin, prepareWritePath } from "../util/paths.js";
+import { prepareWritePath, writeContents } from "../util/paths.js";
 import { publicRuleFields } from "../util/rules.js";
-
-const readAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: true,
-} as const;
-const writeAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: false,
-  openWorldHint: true,
-} as const;
-const destructiveAnnotations = {
-  ...writeAnnotations,
-  destructiveHint: true,
-} as const;
+import {
+  auditedWrite,
+  destructiveAnnotations,
+  errorMessage,
+  instanceClient,
+  readAnnotations,
+  sourceFile,
+  toolError,
+  writeAnnotations,
+} from "./shared.js";
 
 const instanceInput = z.string().min(1).max(63).optional();
 const collectionInput = z.string().min(1).max(255);
 const recordDataInput = z.record(z.string(), z.unknown());
-
-function toolError(message: string) {
-  return {
-    content: [{ type: "text" as const, text: message }],
-    isError: true,
-  };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function instanceClient(
-  clients: Map<string, PocketBaseClient>,
-  instance?: string,
-  access: "read" | "write" | "admin" = "write",
-) {
-  const name = instance ?? "default";
-  const client = clients.get(name);
-  if (!client) {
-    throw new Error(
-      `Unknown PocketBase instance "${name}". Configured instances: ${[...clients.keys()].join(", ")}.`,
-    );
-  }
-  if (access === "admin" && client.config.mode !== "admin") {
-    throw new Error(`This tool requires admin mode for instance "${name}".`);
-  }
-  if (access === "write" && client.config.mode === "readonly") {
-    throw new Error(`Instance "${name}" is readonly; set its mode to write or admin.`);
-  }
-  return { name, client };
-}
-
-async function auditedWrite(
-  config: AppConfig,
-  client: PocketBaseClient,
-  instance: string,
-  tool: string,
-  args: unknown,
-  operation: () => Promise<unknown>,
-) {
-  let result: unknown;
-  try {
-    result = await client.write(operation);
-  } catch (error) {
-    const message = errorMessage(error);
-    try {
-      await appendAudit(config.stateDir, { instance, tool, arguments: args, outcome: "failure" });
-    } catch (auditError) {
-      return toolError(`${message} Audit logging also failed: ${errorMessage(auditError)}`);
-    }
-    return toolError(message);
-  }
-  try {
-    await appendAudit(config.stateDir, { instance, tool, arguments: args, outcome: "success" });
-  } catch (error) {
-    return toolError(`The write succeeded, but its audit entry could not be saved: ${errorMessage(error)}`);
-  }
-  return toolResult(`${tool} succeeded (instance "${instance}")`, result);
-}
 
 async function authCollection(client: PocketBaseClient, collectionName: string) {
   const collection = await client.read(() => client.pb.collections.getOne(collectionName));
@@ -111,30 +43,14 @@ async function allowedRoot(config: AppConfig): Promise<string> {
   return realpath(config.dataDir);
 }
 
-async function readAllowedFile(config: AppConfig, path: string): Promise<{ root: string; resolved: string; file: Buffer }> {
-  const root = await allowedRoot(config);
-  const resolved = await realpath(isAbsolute(path) ? path : resolve(root, path));
-  if (!isWithin(root, resolved)) {
-    throw new Error("Source path must resolve inside PB_MCP_DATA_DIR.");
-  }
-  const info = await stat(resolved);
-  if (!info.isFile()) throw new Error("Source path is not a regular file.");
-  return { root, resolved, file: await readFile(resolved) };
-}
-
-async function writeAllowedFile(config: AppConfig, path: string, contents: Uint8Array): Promise<string> {
+async function writeAllowedFile(
+  config: AppConfig,
+  path: string,
+  contents: AsyncIterable<Uint8Array> | Uint8Array,
+): Promise<string> {
   const root = await allowedRoot(config);
   const resolved = await prepareWritePath(root, path, "Destination must resolve inside PB_MCP_DATA_DIR.");
-  const handle = await open(
-    resolved,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-    0o600,
-  );
-  try {
-    await handle.writeFile(contents);
-  } finally {
-    await handle.close();
-  }
+  await writeContents(resolved, contents);
   return await realpath(resolved);
 }
 
@@ -205,7 +121,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, data }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
           return auditedWrite(config, client, name, "pb_user_create", { collection, data }, () =>
             client.pb.collection(resolved.name).create(data));
@@ -230,7 +146,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, id, data }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
           return auditedWrite(config, client, name, "pb_user_update", { collection, id, data }, () =>
             client.pb.collection(resolved.name).update(id, data));
@@ -254,7 +170,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, email }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           await authCollection(client, collection);
           return auditedWrite(config, client, name, "pb_user_request_verification", { collection, email }, () =>
             client.pb.collection(collection).requestVerification(email));
@@ -278,7 +194,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, email }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           await authCollection(client, collection);
           return auditedWrite(config, client, name, "pb_user_request_password_reset", { collection, email }, () =>
             client.pb.collection(collection).requestPasswordReset(email));
@@ -303,7 +219,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, verificationToken, confirm_token }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
           const args = { collection: resolved.name, verificationToken };
           const preview = { collection: resolved.name };
@@ -360,7 +276,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, passwordResetToken, password, passwordConfirm, confirm_token }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
           if (password !== passwordConfirm) {
             throw new Error("password and passwordConfirm must match.");
@@ -423,7 +339,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, emailChangeToken, password, confirm_token }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
           const args = { collection: resolved.name, emailChangeToken, password };
           const preview = { collection: resolved.name };
@@ -513,7 +429,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, email }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
           return auditedWrite(
             config,
@@ -545,7 +461,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, otpId, password, confirm_token }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
           const args = { collection: resolved.name, otpId, password };
           const preview = { collection: resolved.name };
@@ -615,7 +531,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection ?? "_superusers");
           const result = await client.read(() =>
             client.pb.collection(resolved.name).authRefresh());
@@ -686,7 +602,8 @@ export function registerAuthRulesFileTools(
           return {
             content: [{
               type: "text" as const,
-              text: "Short-lived impersonation token created. Return this token only to the authorized MCP client; it is deliberately not redacted.",
+              text: "Short-lived impersonation token (a credential, deliberately not redacted; do not log it): " +
+                impersonated.authStore.token,
             }],
             structuredContent: {
               summary: "Short-lived impersonation token created",
@@ -963,7 +880,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, action, recordId, asUser, data, allowMutations }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const target = await client.read(() => client.pb.collections.getOne(collection));
           if (target.name === "_superusers") throw new Error("pb_rules_test cannot target _superusers.");
           if (["create", "update", "delete"].includes(action) && !allowMutations) {
@@ -1059,25 +976,21 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, id, field, sourcePath, filename }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const collectionData = await client.read(() =>
             client.pb.collections.getOne(collection));
           const fileField = collectionData.fields.find((item) =>
             item.name === field && item.type === "file");
           if (!fileField) throw new Error(`File field "${field}" was not found.`);
-          const source = await readAllowedFile(config, sourcePath);
+          const source = await sourceFile(await allowedRoot(config), sourcePath);
           const basename = filename ??
             source.resolved.split(/[\\/]/).at(-1) ?? "upload";
           if (basename.includes("/") || basename.includes("\\") || basename.includes("\0")) {
             throw new Error("filename must be a single safe filename.");
           }
           const form = new FormData();
-          const bytes = source.file.buffer.slice(
-            source.file.byteOffset,
-            source.file.byteOffset + source.file.byteLength,
-          ) as ArrayBuffer;
           const key = Number((fileField as { maxSelect?: number }).maxSelect) > 1 ? `${field}+` : field;
-          form.append(key, new Blob([bytes]), basename);
+          form.append(key, await openAsBlob(source.resolved), basename);
           return auditedWrite(config, client, name, "pb_file_upload", {
             collection,
             id,
@@ -1152,9 +1065,9 @@ export function registerAuthRulesFileTools(
             ? await client.read(() => client.pb.files.getToken())
             : undefined;
           const url = client.pb.files.getURL(record, filename, token ? { token } : undefined);
-          const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+          const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
           if (!response.ok) throw new Error(`PocketBase file download returned HTTP ${response.status}.`);
-          const output = await writeAllowedFile(config, destinationPath, new Uint8Array(await response.arrayBuffer()));
+          const output = await writeAllowedFile(config, destinationPath, response.body ?? new Uint8Array());
           return toolResult(`File downloaded (instance "${name}")`, { path: output, filename });
         } catch (error) {
           return toolError(errorMessage(error));
@@ -1180,7 +1093,7 @@ export function registerAuthRulesFileTools(
       },
       async ({ instance, collection, id, field, filename, dry_run, confirm_token }) => {
         try {
-          const { name, client } = instanceClient(clients, instance);
+          const { name, client } = instanceClient(clients, instance, "write");
           const collectionData = await client.read(() =>
             client.pb.collections.getOne(collection));
           if (!collectionData.fields.some((item) => item.name === field && item.type === "file")) {

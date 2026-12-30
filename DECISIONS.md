@@ -23,7 +23,7 @@
 - M5 admin tools require admin mode. The raw SQL tool is registered only when the separate `sql` toolset is enabled and every SQL call requires confirmation of the full query.
 - M5 backup names follow PocketBase v0.43.3's server validation: lowercase alphanumeric characters, `_`, or `-`, ending in `.zip`, at most 150 characters. Backup downloads/uploads stay inside `PB_MCP_DATA_DIR`; restore is confirmed and waits for server health.
 - M5 restore integration is skipped on Windows as allowed by the build spec; backup create/list/download/delete is cross-platform.
-- M6 dev tools write only inside `PB_MCP_DATA_DIR`, resolve symlinks, and refuse existing migrations/hooks without confirmation. Types, snippets, docs search, resources, and prompts use live or bundled version-stamped information.
+- M6 dev tools write only inside `PB_MCP_DATA_DIR`, resolve symlinks, never overwrite migrations, and refuse existing hooks without confirmation. Types, snippets, docs search, resources, and prompts use live or bundled version-stamped information.
 - M6 migration discovery lists only regular files under `PB_MCP_DATA_DIR/pb_migrations`, skips missing directories, and rejects files that resolve outside the allowed root.
 - M6 hook discovery uses the same regular-file and symlink-safe inventory rules under `PB_MCP_DATA_DIR/pb_hooks`.
 - M6 realtime watches are bounded to 60 seconds and 200 events, default to 5 seconds and 50 events, and never watch `_` system collections. Realtime subscriptions are automatically unsubscribed on completion or error.

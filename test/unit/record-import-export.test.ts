@@ -10,14 +10,21 @@ describe("record import/export helpers", () => {
     const source = serializeCsvRows([
       { title: 'Hello, "world"', enabled: true, count: 2 },
     ]);
-    expect(parseCsvRows(source)).toEqual([
+    const fields = [{ name: "enabled", type: "bool" }, { name: "count", type: "number" }];
+    expect(parseCsvRows(source, fields)).toEqual([
       { title: 'Hello, "world"', enabled: true, count: 2 },
     ]);
   });
 
+  it("keeps text columns as text", () => {
+    const fields = [{ name: "title", type: "text" }, { name: "tags", type: "select", maxSelect: 3 }];
+    expect(parseCsvRows('title,code,tags+\n1.50,9007199254740993,"[""a""]"', fields))
+      .toEqual([{ title: "1.50", code: "9007199254740993", "tags+": ["a"] }]);
+  });
+
   it("rejects duplicate and missing CSV headers", () => {
-    expect(() => parseCsvRows("title,title\none,two")).toThrow("unique");
-    expect(() => parseCsvRows(",title\none,two")).toThrow("non-empty");
+    expect(() => parseCsvRows("title,title\none,two", [])).toThrow("unique");
+    expect(() => parseCsvRows(",title\none,two", [])).toThrow("non-empty");
   });
 
   it("rejects import and export files above 10 MB", () => {

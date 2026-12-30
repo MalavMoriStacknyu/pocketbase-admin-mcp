@@ -438,11 +438,13 @@ Enable the `dev` toolset for `pb_types_generate`, `pb_migration_create`,
 `pb_realtime_watch` subscribes to a collection or record for at most 60 seconds,
 caps returned events, and unsubscribes automatically. System collections cannot
 be watched. Dev file writes
-stay inside `PB_MCP_DATA_DIR`; existing migration and hook files require
-confirmation to overwrite.
+stay inside `PB_MCP_DATA_DIR`; existing hook files require confirmation to
+overwrite, migrations are never overwritten, and only previously generated type
+files are replaced.
 
 MCP resources expose live instance schema, collection, rules, and filter syntax
-data. Prompts provide schema, security, debugging, migration, and query
+data, and follow the same toolsets (`schema`, `rules`) and tool policies as the
+matching tools. Prompts provide schema, security, debugging, migration, and query
 workflows.
 
 Streamable HTTP is optional:

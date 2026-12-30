@@ -3,71 +3,29 @@ import { randomBytes } from "node:crypto";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
-import { appendAudit } from "../safety/audit.js";
-import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
+import { consumeConfirmation, createConfirmation, stableJson } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { newlyPublicRules } from "../util/rules.js";
-
-const adminAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: false,
-  openWorldHint: true,
-} as const;
-
-const destructiveAnnotations = {
-  ...adminAnnotations,
-  destructiveHint: true,
-} as const;
-
-const readAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: true,
-} as const;
+import {
+  auditedWrite,
+  destructiveAnnotations,
+  errorMessage,
+  instanceClient,
+  readAnnotations,
+  toolError,
+  writeAnnotations,
+} from "./shared.js";
 
 const instanceInput = z.string().min(1).max(63).optional();
 const collectionInput = z.string().min(1).max(255);
 const fieldInput = z.record(z.string(), z.unknown());
 const collectionDataInput = z.record(z.string(), z.unknown());
 
-function toolError(message: string) {
-  return {
-    content: [{ type: "text" as const, text: message }],
-    isError: true,
-  };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-async function instanceClient(clients: Map<string, PocketBaseClient>, instance?: string) {
-  const name = instance ?? "default";
-  const client = clients.get(name);
-  if (!client) {
-    throw new Error(
-      `Unknown PocketBase instance "${name}". Configured instances: ${[...clients.keys()].join(", ")}.`,
-    );
-  }
-  if (client.config.mode !== "admin") {
-    throw new Error(`Schema tools require admin mode for instance "${name}".`);
-  }
-  // Handlers below also call client.pb directly, which does not log in by itself.
-  await client.ensureAuthentication();
-  return { name, client };
-}
-
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
+// Handlers also call client.pb directly, which does not log in by itself.
+async function adminClient(clients: Map<string, PocketBaseClient>, instance?: string) {
+  const found = instanceClient(clients, instance, "admin");
+  await found.client.ensureAuthentication();
+  return found;
 }
 
 interface CollectionDiff {
@@ -138,18 +96,6 @@ async function resolveRelations(
     result.system = typeof result.system === "boolean" ? result.system : false;
     result.presentable = typeof result.presentable === "boolean" ? result.presentable : false;
     result.hidden = typeof result.hidden === "boolean" ? result.hidden : false;
-    if (result.type === "text") {
-      result.required = typeof result.required === "boolean" ? result.required : false;
-      result.unique = typeof result.unique === "boolean" ? result.unique : false;
-      result.options = {
-        min: 0,
-        max: 0,
-        pattern: "",
-        ...(typeof result.options === "object" && result.options !== null
-          ? result.options as Record<string, unknown>
-          : {}),
-      };
-    }
     if (result.type !== "relation") return result;
     const target = typeof result.collection === "string"
       ? result.collection
@@ -222,24 +168,7 @@ async function auditedSchemaWrite(
     }
   }
 
-  let result: unknown;
-  try {
-    result = await client.write(operation);
-  } catch (error) {
-    const message = errorMessage(error);
-    try {
-      await appendAudit(config.stateDir, { instance, tool, arguments: args, outcome: "failure" });
-    } catch (auditError) {
-      return toolError(`${message} Audit logging also failed: ${errorMessage(auditError)}`);
-    }
-    return toolError(message);
-  }
-  try {
-    await appendAudit(config.stateDir, { instance, tool, arguments: args, outcome: "success" });
-  } catch (error) {
-    return toolError(`Schema change succeeded, but its audit entry could not be saved: ${errorMessage(error)}`);
-  }
-  return toolResult(`${tool} succeeded (instance "${instance}")`, result);
+  return auditedWrite(config, client, instance, tool, args, operation);
 }
 
 export function registerSchemaWriteTools(
@@ -267,11 +196,11 @@ export function registerSchemaWriteTools(
         { message: "Provide name or data.", path: ["name"] },
       ),
       outputSchema: toolOutputSchema,
-      annotations: adminAnnotations,
+      annotations: writeAnnotations,
     },
     async ({ instance, name, type, fields, data, dry_run, confirm_token }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const scaffolds = await client.read(() => client.pb.collections.getScaffolds());
         const requestedType = type ?? (typeof data?.type === "string" ? data.type : "base");
         if (requestedType !== "base" && requestedType !== "auth" && requestedType !== "view") {
@@ -390,7 +319,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, data, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const body: Record<string, unknown> = { ...existing, ...data };
         if (Array.isArray(body.fields)) {
@@ -481,7 +410,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const preview = await collectionPreview(client, collection);
         if (dry_run) {
           return toolResult("Collection delete dry run", {
@@ -546,7 +475,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const preview = await collectionPreview(client, collection);
         if (dry_run) {
           return toolResult("Collection truncate dry run", {
@@ -605,11 +534,11 @@ export function registerSchemaWriteTools(
         dry_run: z.boolean().default(false),
       }),
       outputSchema: toolOutputSchema,
-      annotations: adminAnnotations,
+      annotations: writeAnnotations,
     },
     async ({ instance, collection, field, dry_run }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const normalizedField = await resolveRelations(client, [field]);
         const fields = [...existing.fields, ...(normalizedField as Array<Record<string, unknown>>)];
@@ -649,7 +578,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, field, data, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const current = existing.fields.find((item) => item.id === field || item.name === field);
         if (!current) throw new Error(`Field "${field}" was not found in collection "${collection}".`);
@@ -725,7 +654,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, field, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const current = existing.fields.find((item) => item.id === field || item.name === field);
         if (!current) throw new Error(`Field "${field}" was not found in collection "${collection}".`);
@@ -791,11 +720,11 @@ export function registerSchemaWriteTools(
         dry_run: z.boolean().default(false),
       }),
       outputSchema: toolOutputSchema,
-      annotations: adminAnnotations,
+      annotations: writeAnnotations,
     },
     async ({ instance, collection, index, dry_run }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const indexes = [...existing.indexes];
         if (!indexes.includes(index)) indexes.push(index);
@@ -834,7 +763,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, index, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const exact = existing.indexes.find((item) => item === index);
         const byName = existing.indexes.find((item) => {
@@ -900,7 +829,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, query }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const rows = await client.read(() => client.pb.collections.dryRunViewQuery(query));
         return toolResult(`View query preview (instance "${instanceName}")`, rows);
       } catch (error) {
@@ -922,7 +851,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, fields }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const collections = await client.read(() =>
           client.pb.collections.getFullList(fields === undefined ? {} : { fields }));
         return toolResult(`PocketBase schema export (instance "${instanceName}")`, collections);
@@ -947,9 +876,9 @@ export function registerSchemaWriteTools(
     async ({ sourceInstance, targetInstance, source }) => {
       try {
         const sourceClient = source === undefined
-          ? await instanceClient(clients, sourceInstance)
+          ? await adminClient(clients, sourceInstance)
           : undefined;
-        const target = await instanceClient(clients, targetInstance);
+        const target = await adminClient(clients, targetInstance);
         const sourceCollections = source ??
           (await sourceClient!.client.read(() => sourceClient!.client.pb.collections.getFullList()));
         const targetCollections = await target.client.read(() =>
@@ -981,7 +910,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collections, deleteMissing, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = await instanceClient(clients, instance);
+        const { name: instanceName, client } = await adminClient(clients, instance);
         const existing = await client.pb.collections.getFullList();
         const importedNames = new Set(collections.map((item) => String(item.name)));
         const missing = existing.filter((item) => !importedNames.has(item.name));

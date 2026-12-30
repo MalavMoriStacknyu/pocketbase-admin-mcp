@@ -6,7 +6,8 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { PocketBaseClient } from "../../src/pb/client.js";
-import { createServer } from "../../src/server.js";
+import { createClients, createServer } from "../../src/server.js";
+import { writeContents } from "../../src/util/paths.js";
 
 const jwt = (who: string) =>
   `h.${Buffer.from(JSON.stringify({ exp: 4e9, who })).toString("base64url")}.s`;
@@ -44,16 +45,20 @@ afterAll(async () => {
   await rm(stateDir, { recursive: true, force: true });
 });
 
-async function connect(env: Record<string, string> = { PB_TOKEN: jwt("admin") }) {
+async function connect(
+  env: Record<string, string> = { PB_TOKEN: jwt("admin") },
+  shared?: ReturnType<typeof createClients>,
+) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createServer(loadConfig({
+  const config = loadConfig({
     PB_URL: url,
     PB_MCP_MODE: "admin",
     PB_MCP_TOOLSETS: "all",
     PB_MCP_STATE_DIR: stateDir,
     PB_MCP_CONFIRMATION_SECRET: "x".repeat(32),
     ...env,
-  })).connect(serverSide);
+  });
+  await createServer(config, shared ?? createClients(config)).connect(serverSide);
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(clientSide);
   return async (name: string, args: Record<string, unknown>) => {
@@ -64,7 +69,7 @@ async function connect(env: Record<string, string> = { PB_TOKEN: jwt("admin") })
   };
 }
 
-describe("audit must-fix regressions", () => {
+describe("audit regressions", () => {
   it("keeps the superuser login after an OTP login", async () => {
     const call = await connect();
     const args = { collection: "users", otpId: "o", password: "1" };
@@ -116,5 +121,46 @@ describe("audit must-fix regressions", () => {
     for (const args of [{ targetInstance: "production" }, { sourceInstance: "production" }]) {
       expect((await call("pb_schema_diff", args)).text).toContain("blocked");
     }
+  });
+
+  it("logs in once when servers share clients, as HTTP requests do", async () => {
+    const env = { PB_EMAIL: "a@b.co", PB_PASSWORD: "p" };
+    const shared = createClients(loadConfig({ PB_URL: url, ...env }));
+    await (await connect(env, shared))("pb_records_list", { collection: "posts" });
+    await (await connect(env, shared))("pb_records_list", { collection: "posts" });
+    expect(seen.filter((line) => line.includes("auth-with-password"))).toEqual([]);
+  });
+
+  it("regenerates its own type file but never another file", async () => {
+    const { mkdir, readFile, writeFile } = await import("node:fs/promises");
+    const data = join(stateDir, "data");
+    await mkdir(data);
+    await writeFile(join(data, "mine.ts"), "keep");
+    const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_DATA_DIR: data });
+    expect((await call("pb_types_generate", { outputPath: "types.ts" })).error).toBe(false);
+    expect((await call("pb_types_generate", { outputPath: "types.ts" })).error).toBe(false);
+    expect((await call("pb_types_generate", { outputPath: "mine.ts" })).error).toBe(true);
+    expect(await readFile(join(data, "mine.ts"), "utf8")).toBe("keep");
+  });
+
+  it("puts the impersonation token in the text reply", async () => {
+    const call = await connect();
+    const args = { collection: "users", id: "u1" };
+    const preview = await call("pb_user_impersonate", args);
+    const result = await call("pb_user_impersonate", { ...args, confirm_token: preview.data.confirm_token });
+    expect(result.text).toContain(jwt("user"));
+  });
+
+  it("keeps the old file when a streamed overwrite fails", async () => {
+    const { readdir, readFile, writeFile } = await import("node:fs/promises");
+    const path = join(stateDir, "backup.zip");
+    await writeFile(path, "old");
+    async function* broken() {
+      yield new Uint8Array([1]);
+      throw new Error("connection lost");
+    }
+    await expect(writeContents(path, broken(), true)).rejects.toThrow("connection lost");
+    expect(await readFile(path, "utf8")).toBe("old");
+    expect((await readdir(stateDir)).filter((name) => name.endsWith(".part"))).toEqual([]);
   });
 });

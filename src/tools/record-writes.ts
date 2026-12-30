@@ -1,27 +1,23 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { createHash, randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { open, readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import type { CollectionModel } from "pocketbase";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { redactSecrets, toolOutputSchema, toolResult } from "../util/output.js";
-import { isWithin, prepareWritePath } from "../util/paths.js";
-
-const writeAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: false,
-  openWorldHint: true,
-} as const;
-
-const destructiveAnnotations = {
-  ...writeAnnotations,
-  destructiveHint: true,
-} as const;
+import { prepareWritePath, writeContents } from "../util/paths.js";
+import {
+  auditedWrite,
+  destructiveAnnotations,
+  errorMessage,
+  instanceClient,
+  sourceFile,
+  toolError,
+  writeAnnotations,
+} from "./shared.js";
 
 const collectionInput = z.string().min(1).max(255);
 const recordDataInput = z.record(z.string(), z.unknown());
@@ -43,28 +39,6 @@ interface DeletePreview {
   affectedFileReferences: number;
 }
 
-function toolError(message: string) {
-  return {
-    content: [{ type: "text" as const, text: message }],
-    isError: true,
-  };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function instanceClient(clients: Map<string, PocketBaseClient>, instance?: string) {
-  const name = instance ?? "default";
-  const client = clients.get(name);
-  if (!client) {
-    throw new Error(
-      `Unknown PocketBase instance "${name}". Configured instances: ${[...clients.keys()].join(", ")}.`,
-    );
-  }
-  return { name, client };
-}
-
 async function writableCollection(client: PocketBaseClient, collectionName: string) {
   if (client.config.mode === "readonly") {
     throw new Error(`Instance "${client.config.url}" is readonly; set its mode to write or admin.`);
@@ -76,45 +50,20 @@ async function writableCollection(client: PocketBaseClient, collectionName: stri
   return collection;
 }
 
-async function auditedWrite(
-  config: AppConfig,
-  client: PocketBaseClient,
-  instance: string,
-  tool: string,
-  args: unknown,
-  operation: () => Promise<unknown>,
-) {
-  let result: unknown;
-  try {
-    result = await client.write(operation);
-  } catch (error) {
-    const message = errorMessage(error);
-    try {
-      await appendAudit(config.stateDir, {
-        instance,
-        tool,
-        arguments: args,
-        outcome: "failure",
-      });
-    } catch (auditError) {
-      return toolError(`${message} Audit logging also failed: ${errorMessage(auditError)}`);
+// PocketBase rejects filters over 3500 characters, so ids are matched in chunks.
+function idFilters(client: PocketBaseClient, expression: string, ids: string[]): string[] {
+  const filters: string[] = [];
+  let current = "";
+  for (const id of ids) {
+    const clause = client.pb.filter(expression, { id });
+    if (current && current.length + clause.length > 3000) {
+      filters.push(current);
+      current = "";
     }
-    return toolError(message);
+    current += current ? ` || ${clause}` : clause;
   }
-
-  try {
-    await appendAudit(config.stateDir, {
-      instance,
-      tool,
-      arguments: args,
-      outcome: "success",
-    });
-  } catch (error) {
-    return toolError(
-      `The PocketBase write succeeded, but its audit entry could not be saved: ${errorMessage(error)}`,
-    );
-  }
-  return toolResult(`${tool} succeeded (instance "${instance}")`, result);
+  if (current) filters.push(current);
+  return filters;
 }
 
 async function deletePreview(
@@ -122,89 +71,74 @@ async function deletePreview(
   roots: DeleteRoot[],
 ): Promise<DeletePreview> {
   const collections = await client.pb.collections.getFullList();
-  const byName = new Map(collections.map((collection) => [collection.name, collection]));
-  const allRecords = new Map<string, { collection: string; record: Record<string, unknown> }>();
-  const pending = [...roots];
   const maxAffectedRecords = 10_000;
+  const found = new Map<string, { collection: CollectionModel; record: Record<string, unknown> }>();
+  // Newly found records whose cascade children have not been looked up yet.
+  const pending = new Map<CollectionModel, string[]>();
 
-  while (pending.length > 0) {
-    const root = pending.pop()!;
-    const collection = byName.get(root.collection) ??
-      collections.find((candidate) => candidate.id === root.collection);
-    if (!collection) {
-      throw new Error(`Collection "${root.collection}" was not found while previewing deletes.`);
-    }
-    const key = `${collection.id}:${root.id}`;
-    if (allRecords.has(key)) continue;
-
-    const record = await client.pb.collection(collection.name).getOne(root.id);
-    allRecords.set(key, { collection: collection.name, record });
-    if (allRecords.size > maxAffectedRecords) {
-      throw new Error(
-        `Delete preview exceeds ${maxAffectedRecords} affected records; refusing an incomplete cascade preview.`,
-      );
-    }
-
-    const relationFields = collections.flatMap((candidate) =>
-      candidate.fields
-        .filter((field) =>
-          field.type === "relation" &&
-          field.cascadeDelete === true &&
-          field.collectionId === collection.id
-        )
-        .map((field) => ({ collection: candidate, field }))
-    );
-
-    for (const { collection: childCollection, field } of relationFields) {
-      if (childCollection.name.startsWith("_") && client.config.mode !== "admin") {
-        throw new Error(
-          `Delete may cascade into system collection "${childCollection.name}", which requires admin mode.`,
-        );
-      }
-      const filter = client.pb.filter(`${field.name} ?= {:id}`, { id: root.id });
-      const firstPage = await client.pb.collection(childCollection.name).getList(1, 200, {
-        filter,
-        fields: "id",
-      });
-      if (firstPage.totalItems > maxAffectedRecords) {
-        throw new Error(
-          `Delete preview exceeds ${maxAffectedRecords} affected records; refusing an incomplete cascade preview.`,
-        );
-      }
-      for (const child of firstPage.items) {
-        pending.push({ collection: childCollection.name, id: child.id });
-      }
-      for (
-        let page = 2;
-        page <= firstPage.totalPages;
-        page += 1
-      ) {
-        const result = await client.pb.collection(childCollection.name).getList(page, 200, {
-          filter,
-          fields: "id",
-        });
-        for (const child of result.items) {
-          pending.push({ collection: childCollection.name, id: child.id });
+  async function collect(collection: CollectionModel, expression: string, ids: string[]) {
+    for (const filter of idFilters(client, expression, ids)) {
+      for (let page = 1, pages = 1; page <= pages; page += 1) {
+        const result = await client.pb.collection(collection.name).getList(page, 200, { filter });
+        pages = result.totalPages;
+        for (const record of result.items) {
+          const key = `${collection.id}:${record.id}`;
+          if (found.has(key)) continue;
+          found.set(key, { collection, record });
+          pending.set(collection, [...(pending.get(collection) ?? []), record.id]);
         }
+        if (result.totalItems > maxAffectedRecords || found.size > maxAffectedRecords) {
+          throw new Error(
+            `Delete preview exceeds ${maxAffectedRecords} affected records; refusing an incomplete cascade preview.`,
+          );
+        }
+      }
+    }
+  }
+
+  for (const name of new Set(roots.map((root) => root.collection))) {
+    const collection = collections.find((candidate) => candidate.name === name || candidate.id === name);
+    if (!collection) {
+      throw new Error(`Collection "${name}" was not found while previewing deletes.`);
+    }
+    const ids = [...new Set(roots.filter((root) => root.collection === name).map((root) => root.id))];
+    await collect(collection, "id = {:id}", ids);
+    const missing = ids.find((id) => !found.has(`${collection.id}:${id}`));
+    if (missing !== undefined) {
+      throw new Error(`Record "${missing}" was not found in collection "${collection.name}".`);
+    }
+  }
+
+  while (pending.size > 0) {
+    const [parent, parentIds] = pending.entries().next().value!;
+    pending.delete(parent);
+    for (const child of collections) {
+      for (const field of child.fields) {
+        if (field.type !== "relation" || field.cascadeDelete !== true ||
+            field.collectionId !== parent.id) {
+          continue;
+        }
+        if (child.name.startsWith("_") && client.config.mode !== "admin") {
+          throw new Error(
+            `Delete may cascade into system collection "${child.name}", which requires admin mode.`,
+          );
+        }
+        await collect(child, `${field.name} ?= {:id}`, parentIds);
       }
     }
   }
 
   const recordsByCollection: Record<string, number> = {};
   let affectedFileReferences = 0;
-  for (const { collection, record } of allRecords.values()) {
-    recordsByCollection[collection] = (recordsByCollection[collection] ?? 0) + 1;
-    const schema = byName.get(collection);
-    for (const field of schema?.fields.filter((item) => item.type === "file") ?? []) {
-      const value = record[field.name];
-      if (typeof value === "string" && value.length > 0) affectedFileReferences += 1;
-      else if (Array.isArray(value)) {
-        affectedFileReferences += value.filter((item) => typeof item === "string" && item.length > 0).length;
-      }
+  for (const { collection, record } of found.values()) {
+    recordsByCollection[collection.name] = (recordsByCollection[collection.name] ?? 0) + 1;
+    for (const field of collection.fields.filter((item) => item.type === "file")) {
+      affectedFileReferences += [record[field.name]].flat()
+        .filter((item) => typeof item === "string" && item.length > 0).length;
     }
   }
   return {
-    affectedRecords: allRecords.size,
+    affectedRecords: found.size,
     recordsByCollection,
     affectedFileReferences,
   };
@@ -293,7 +227,20 @@ export function generateSeedValue(
   }
 }
 
-export function parseCsvRows(source: string): Record<string, unknown>[] {
+export interface CsvField {
+  name: string;
+  type: string;
+  maxSelect?: number;
+}
+
+// Text stays text; only columns whose field holds non-text values are converted.
+function isTyped(field: CsvField | undefined): boolean {
+  if (!field) return false;
+  if (["number", "bool", "json", "geoPoint"].includes(field.type)) return true;
+  return ["select", "relation", "file"].includes(field.type) && Number(field.maxSelect) > 1;
+}
+
+export function parseCsvRows(source: string, fields: CsvField[]): Record<string, unknown>[] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -331,13 +278,17 @@ export function parseCsvRows(source: string): Record<string, unknown>[] {
     throw new Error("CSV headers must be non-empty and unique.");
   }
 
+  // "tags+" and "+tags" are PocketBase modifiers on the "tags" field.
+  const typed = headers.map((header) => {
+    const name = header.replace(/^\+|[+-]$/g, "");
+    return isTyped(fields.find((field) => field.name === name));
+  });
+
   return rows.slice(1).map((values) => {
     const result: Record<string, unknown> = {};
     headers.forEach((header, index) => {
       const value = values[index] ?? "";
-      if (value === "") {
-        result[header] = "";
-      } else if (/^(true|false|null|-?\d+(?:\.\d+)?|\{.*\}|\[.*\])$/i.test(value)) {
+      if (typed[index] && /^(true|false|null|-?\d+(?:\.\d+)?|\{.*\}|\[.*\])$/i.test(value)) {
         try {
           result[header] = JSON.parse(value);
         } catch {
@@ -386,14 +337,8 @@ export function assertRecordFileSize(size: number, operation: "Import" | "Export
 }
 
 async function readImportFile(config: AppConfig, path: string): Promise<{ resolved: string; source: string }> {
-  const root = await dataRoot(config);
-  const resolved = await realpath(isAbsolute(path) ? path : resolve(root, path));
-  if (!isWithin(root, resolved)) {
-    throw new Error("Import path must resolve inside PB_MCP_DATA_DIR.");
-  }
-  const info = await stat(resolved);
-  if (!info.isFile()) throw new Error("Import path must be a regular file.");
-  assertRecordFileSize(info.size, "Import");
+  const { resolved, size } = await sourceFile(await dataRoot(config), path);
+  assertRecordFileSize(size, "Import");
   return { resolved, source: await readFile(resolved, "utf8") };
 }
 
@@ -446,6 +391,7 @@ export function registerRecordWriteTools(
         if (firstPage.totalItems > 10_000) {
           throw new Error("Export exceeds 10,000 records; narrow the filter.");
         }
+        // SAFETY: SDK records and fields are plain JSON objects.
         records.push(...firstPage.items as unknown as Record<string, unknown>[]);
         for (let page = 2; page <= firstPage.totalPages; page += 1) {
           const result = await client.pb.collection(resolved.name).getList(page, 200, {
@@ -455,6 +401,7 @@ export function registerRecordWriteTools(
             ...(fields ? { fields } : {}),
             skipTotal: false,
           });
+          // SAFETY: SDK records and fields are plain JSON objects.
           records.push(...result.items as unknown as Record<string, unknown>[]);
         }
 
@@ -469,16 +416,7 @@ export function registerRecordWriteTools(
           outputPath,
           "Export path must resolve inside PB_MCP_DATA_DIR.",
         );
-        const handle = await open(
-          destination,
-          constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-          0o600,
-        );
-        try {
-          await handle.writeFile(source);
-        } finally {
-          await handle.close();
-        }
+        await writeContents(destination, source);
         await appendAudit(config.stateDir, {
           instance: name,
           tool: "pb_records_export",
@@ -524,7 +462,8 @@ export function registerRecordWriteTools(
         const inferredFormat = format ?? (file.resolved.toLowerCase().endsWith(".csv") ? "csv" : "json");
         let rows: Record<string, unknown>[];
         if (inferredFormat === "csv") {
-          rows = parseCsvRows(file.source);
+          // SAFETY: SDK fields are plain JSON with name and type.
+          rows = parseCsvRows(file.source, resolved.fields as unknown as CsvField[]);
         } else {
           const parsed: unknown = JSON.parse(file.source);
           if (!Array.isArray(parsed) ||
@@ -636,6 +575,7 @@ export function registerRecordWriteTools(
               row[field.name] = Number(field.maxSelect) > 1 ? [targetId] : targetId;
               continue;
             }
+            // SAFETY: SDK records and fields are plain JSON objects.
             const value = generateSeedValue(field as unknown as Record<string, unknown>, index);
             if (value !== undefined) row[field.name] = value;
             else if (field.required && field.type !== "file") {

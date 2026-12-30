@@ -1,5 +1,4 @@
 import PocketBase, {
-  ClientResponseError,
   isTokenExpired,
   type HealthCheckResponse,
 } from "pocketbase";

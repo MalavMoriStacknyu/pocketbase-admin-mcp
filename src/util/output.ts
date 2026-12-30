@@ -18,6 +18,7 @@ function isSecretKey(key: string): boolean {
   // Match secret-shaped names only, so fields such as tokenCount or secretary stay readable.
   return normalized.includes("password") ||
     normalized.includes("apikey") ||
+    normalized.includes("privatekey") ||
     /(tokens?|tokenkey|secrets?|secretkey|accesskey)$/.test(normalized) ||
     normalized === "smtp" ||
     normalized === "s3";

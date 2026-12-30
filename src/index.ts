@@ -11,7 +11,7 @@ import {
   toNodeHandler,
 } from "@modelcontextprotocol/node";
 import { loadConfig } from "./config.js";
-import { createServer } from "./server.js";
+import { createClients, createServer } from "./server.js";
 
 try {
   const config = loadConfig();
@@ -23,7 +23,9 @@ try {
     }
     const validateHost = localhostHostValidation();
     const validateOrigin = localhostOriginValidation();
-    const handler = createMcpHandler(() => createServer(config), {
+    // Shared across requests so a password login is reused.
+    const clients = createClients(config);
+    const handler = createMcpHandler(() => createServer(config, clients), {
       legacy: "stateless",
       responseMode: "json",
     });

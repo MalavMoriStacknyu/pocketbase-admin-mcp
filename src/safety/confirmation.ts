@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 const confirmationLifetimeMs = 5 * 60 * 1000;
 
-function stableJson(value: unknown): string {
+export function stableJson(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map(stableJson).join(",")}]`;
   }

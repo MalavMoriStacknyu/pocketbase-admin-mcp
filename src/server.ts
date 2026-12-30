@@ -11,6 +11,7 @@ import { registerDevTools } from "./tools/dev-m6.js";
 import { registerM6Extras } from "./m6.js";
 import { isToolAllowed, isToolAllowedForAnyInstance, targetedInstances } from "./safety/tool-policy.js";
 import { toolOutputSchema, toolResult } from "./util/output.js";
+import { instanceClient, readAnnotations, toolError } from "./tools/shared.js";
 
 const healthOutputSchema = z.object({
   instance: z.string(),
@@ -20,13 +21,6 @@ const healthOutputSchema = z.object({
   pocketbase: z.record(z.string(), z.unknown()),
   version: z.string().nullable(),
 });
-
-const readAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: true,
-} as const;
 
 const instanceInput = z.string().min(1).max(63)
   .optional()
@@ -39,24 +33,6 @@ const filterInput = {
   filterParams: z.record(z.string(), z.unknown()).optional()
     .describe("Values for filter placeholders, for example {\"name\":\"draft\"}."),
 };
-
-function toolError(message: string) {
-  return {
-    content: [{ type: "text" as const, text: message }],
-    isError: true,
-  };
-}
-
-function getClient(clients: Map<string, PocketBaseClient>, instance?: string) {
-  const name = instance ?? "default";
-  const client = clients.get(name);
-  if (!client) {
-    throw new Error(
-      `Unknown PocketBase instance "${name}". Configured instances: ${[...clients.keys()].join(", ")}.`,
-    );
-  }
-  return { name, client };
-}
 
 function compileFilter(
   client: PocketBaseClient,
@@ -76,7 +52,7 @@ async function readTool(
   operation: (client: PocketBaseClient) => Promise<unknown>,
 ) {
   try {
-    const { name, client } = getClient(clients, instance);
+    const { name, client } = instanceClient(clients, instance);
     const data = await client.read(() => operation(client));
     return toolResult(`${summary} (instance "${name}")`, data);
   } catch (error) {
@@ -84,13 +60,16 @@ async function readTool(
   }
 }
 
-export function createServer(config: AppConfig): McpServer {
-  const clients = new Map(
+export function createClients(config: AppConfig): Map<string, PocketBaseClient> {
+  return new Map(
     Object.entries(config.instances).map(([name, instance]) => [
       name,
       new PocketBaseClient(instance),
     ]),
   );
+}
+
+export function createServer(config: AppConfig, clients = createClients(config)): McpServer {
   const server = new McpServer(
     { name: "pocketbase-mcp", version: "0.1.0" },
     { maxToolInputElements: 10_000 },

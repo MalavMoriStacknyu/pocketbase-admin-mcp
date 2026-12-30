@@ -1,31 +1,22 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { constants } from "node:fs";
-import { mkdir, open, readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { openAsBlob } from "node:fs";
+import { mkdir, realpath } from "node:fs/promises";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
-import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
-import { isWithin, prepareWritePath } from "../util/paths.js";
-
-const readAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: true,
-} as const;
-const writeAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: false,
-  openWorldHint: true,
-} as const;
-const destructiveAnnotations = {
-  ...writeAnnotations,
-  destructiveHint: true,
-} as const;
+import { prepareWritePath, writeContents } from "../util/paths.js";
+import {
+  auditedWrite,
+  destructiveAnnotations,
+  errorMessage,
+  instanceClient,
+  readAnnotations,
+  sourceFile,
+  toolError,
+  writeAnnotations,
+} from "./shared.js";
 
 const instanceInput = z.string().min(1).max(63).optional();
 
@@ -40,108 +31,22 @@ function sensitiveSettingKeys(settings: Record<string, unknown>): string[] {
   });
 }
 
-function toolError(message: string) {
-  return {
-    content: [{ type: "text" as const, text: message }],
-    isError: true,
-  };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function instanceClient(
-  clients: Map<string, PocketBaseClient>,
-  instance?: string,
-) {
-  const name = instance ?? "default";
-  const client = clients.get(name);
-  if (!client) {
-    throw new Error(
-      `Unknown PocketBase instance "${name}". Configured instances: ${[...clients.keys()].join(", ")}.`,
-    );
-  }
-  if (client.config.mode !== "admin") {
-    throw new Error(`M5 admin tools require admin mode for instance "${name}".`);
-  }
-  return { name, client };
-}
-
-async function audited(
-  config: AppConfig,
-  client: PocketBaseClient,
-  instance: string,
-  tool: string,
-  args: unknown,
-  operation: () => Promise<unknown>,
-) {
-  let result: unknown;
-  try {
-    result = await client.write(operation);
-  } catch (error) {
-    const message = errorMessage(error);
-    try {
-      await appendAudit(config.stateDir, { instance, tool, arguments: args, outcome: "failure" });
-    } catch (auditError) {
-      return toolError(`${message} Audit logging also failed: ${errorMessage(auditError)}`);
-    }
-    return toolError(message);
-  }
-  try {
-    await appendAudit(config.stateDir, { instance, tool, arguments: args, outcome: "success" });
-  } catch (error) {
-    return toolError(`The operation succeeded, but its audit entry could not be saved: ${errorMessage(error)}`);
-  }
-  return toolResult(`${tool} succeeded (instance "${instance}")`, result);
-}
-
 async function dataRoot(config: AppConfig): Promise<string> {
   if (!config.dataDir) throw new Error("PB_MCP_DATA_DIR is required for M5 backup file operations.");
   await mkdir(config.dataDir, { recursive: true });
   return realpath(config.dataDir);
 }
 
-async function allowedRead(config: AppConfig, path: string): Promise<{ root: string; resolved: string; contents: Buffer }> {
-  const root = await dataRoot(config);
-  const resolved = await realpath(isAbsolute(path) ? path : resolve(root, path));
-  if (!isWithin(root, resolved)) throw new Error("Source path must resolve inside PB_MCP_DATA_DIR.");
-  const info = await stat(resolved);
-  if (!info.isFile()) throw new Error("Source path is not a regular file.");
-  return { root, resolved, contents: await readFile(resolved) };
-}
-
 async function allowedWrite(
   config: AppConfig,
   path: string,
-  contents: Uint8Array,
-  overwrite = false,
+  contents: AsyncIterable<Uint8Array> | Uint8Array,
+  overwrite: boolean,
 ): Promise<string> {
   const root = await dataRoot(config);
   const resolved = await prepareWritePath(root, path, "Destination must resolve inside PB_MCP_DATA_DIR.");
-  const flags = overwrite
-    ? constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW
-    : constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
-  const handle = await open(resolved, flags, 0o600);
-  try {
-    await handle.writeFile(contents);
-  } finally {
-    await handle.close();
-  }
+  await writeContents(resolved, contents, overwrite);
   return await realpath(resolved);
-}
-
-function secretKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(secretKeys);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
-      key,
-      /(password|secret|token|smtp|s3|apikey|privatekey)/i.test(key)
-        ? "[REDACTED]"
-        : secretKeys(item),
-    ]));
-  }
-  return value;
 }
 
 export function registerAdminTools(
@@ -162,9 +67,9 @@ export function registerAdminTools(
     },
     async ({ instance }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         const settings = await client.read(() => client.pb.settings.getAll());
-        return toolResult(`PocketBase settings (instance "${name}")`, secretKeys(settings));
+        return toolResult(`PocketBase settings (instance "${name}")`, settings);
       } catch (error) {
         return toolError(errorMessage(error));
       }
@@ -186,7 +91,7 @@ export function registerAdminTools(
     },
     async ({ instance, settings, dry_run, confirm_token }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         if (JSON.stringify(settings).includes("[REDACTED]")) {
           throw new Error("Redacted setting placeholders must not be sent back. Fetch live settings first.");
         }
@@ -227,7 +132,7 @@ export function registerAdminTools(
         } else if (confirm_token) {
           throw new Error("confirm_token is only accepted for sensitive settings changes.");
         }
-        return audited(config, client, name, "pb_settings_update", { settings }, () =>
+        return auditedWrite(config, client, name, "pb_settings_update", { settings }, () =>
           client.pb.settings.update(settings));
       } catch (error) {
         return toolError(errorMessage(error));
@@ -250,8 +155,8 @@ export function registerAdminTools(
     },
     async ({ instance, collection, email, template }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
-        return audited(
+        const { name, client } = instanceClient(clients, instance, "admin");
+        return auditedWrite(
           config,
           client,
           name,
@@ -278,8 +183,8 @@ export function registerAdminTools(
     },
     async ({ instance, filesystem }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
-        return audited(
+        const { name, client } = instanceClient(clients, instance, "admin");
+        return auditedWrite(
           config,
           client,
           name,
@@ -309,7 +214,7 @@ export function registerAdminTools(
     },
     async ({ instance, page, perPage, filter, filterParams }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         if (filterParams && !filter) throw new Error("filterParams require a filter.");
         const compiled = filter ? client.pb.filter(filter, filterParams) : undefined;
         const result = await client.read(() =>
@@ -334,7 +239,7 @@ export function registerAdminTools(
     },
     async ({ instance, id }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         const result = await client.read(() => client.pb.logs.getOne(id));
         return toolResult(`PocketBase log ${id} (instance "${name}")`, result);
       } catch (error) {
@@ -357,7 +262,7 @@ export function registerAdminTools(
     },
     async ({ instance, filter, filterParams }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         if (filterParams && !filter) throw new Error("filterParams require a filter.");
         const compiled = filter ? client.pb.filter(filter, filterParams) : undefined;
         const result = await client.read(() =>
@@ -383,7 +288,7 @@ export function registerAdminTools(
     },
     async ({ instance, dry_run, confirm_token }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         const first = await client.read(() =>
           client.pb.logs.getList(1, 1));
         const preview = { logCount: first.totalItems };
@@ -412,7 +317,7 @@ export function registerAdminTools(
           {},
           preview,
         );
-        return audited(config, client, name, "pb_logs_truncate", {}, () =>
+        return auditedWrite(config, client, name, "pb_logs_truncate", {}, () =>
           client.pb.logs.truncate());
       } catch (error) {
         return toolError(errorMessage(error));
@@ -430,7 +335,7 @@ export function registerAdminTools(
     },
     async ({ instance }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         const result = await client.read(() => client.pb.crons.getFullList());
         return toolResult(`PocketBase cron jobs (instance "${name}")`, result);
       } catch (error) {
@@ -452,8 +357,8 @@ export function registerAdminTools(
     },
     async ({ instance, jobId }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
-        return audited(config, client, name, "pb_cron_run", { jobId }, () =>
+        const { name, client } = instanceClient(clients, instance, "admin");
+        return auditedWrite(config, client, name, "pb_cron_run", { jobId }, () =>
           client.pb.crons.run(jobId));
       } catch (error) {
         return toolError(errorMessage(error));
@@ -476,7 +381,7 @@ export function registerAdminTools(
     },
     async ({ instance, query, confirm_token }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         const args = { query };
         const preview = { query, statementsCanChangeAnything: true };
         if (!confirm_token) {
@@ -501,7 +406,7 @@ export function registerAdminTools(
           args,
           preview,
         );
-        return audited(config, client, name, "pb_sql_query", {
+        return auditedWrite(config, client, name, "pb_sql_query", {
           query: "[REDACTED]",
           queryLength: query.length,
         }, () =>
@@ -523,7 +428,7 @@ export function registerAdminTools(
     },
     async ({ instance }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         const result = await client.read(() => client.pb.backups.getFullList());
         return toolResult(`PocketBase backups (instance "${name}")`, result);
       } catch (error) {
@@ -545,8 +450,8 @@ export function registerAdminTools(
     },
     async ({ instance, basename }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
-        return audited(config, client, name, "pb_backup_create", { basename }, () =>
+        const { name, client } = instanceClient(clients, instance, "admin");
+        return auditedWrite(config, client, name, "pb_backup_create", { basename }, () =>
           client.pb.backups.create(basename));
       } catch (error) {
         return toolError(errorMessage(error));
@@ -569,7 +474,7 @@ export function registerAdminTools(
     },
     async ({ instance, key, destinationPath, overwrite }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         if (key.includes("/") || key.includes("\\") || key.includes("\0")) {
           throw new Error("Backup key must be a single safe filename.");
         }
@@ -577,8 +482,7 @@ export function registerAdminTools(
         const url = client.pb.backups.getDownloadURL(token, key);
         const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
         if (!response.ok) throw new Error(`PocketBase backup download returned HTTP ${response.status}.`);
-        const contents = new Uint8Array(await response.arrayBuffer());
-        const output = await allowedWrite(config, destinationPath, contents, overwrite);
+        const output = await allowedWrite(config, destinationPath, response.body ?? new Uint8Array(), overwrite);
         return toolResult(`Backup downloaded (instance "${name}")`, { key, path: output });
       } catch (error) {
         return toolError(errorMessage(error));
@@ -601,14 +505,14 @@ export function registerAdminTools(
     },
     async ({ instance, sourcePath, dry_run, confirm_token }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
-        const source = await allowedRead(config, sourcePath);
+        const { name, client } = instanceClient(clients, instance, "admin");
+        const source = await sourceFile(await dataRoot(config), sourcePath);
         const filename = source.resolved.split(/[\\/]/).at(-1) ?? "backup.zip";
         const backups = await client.read(() => client.pb.backups.getFullList());
         const preview = {
           sourcePath: source.resolved,
           filename,
-          size: source.contents.length,
+          size: source.size,
           wouldOverwrite: backups.some((backup) => backup.key === filename),
         };
         if (dry_run) {
@@ -639,12 +543,8 @@ export function registerAdminTools(
             preview,
           );
         }
-        const bytes = source.contents.buffer.slice(
-          source.contents.byteOffset,
-          source.contents.byteOffset + source.contents.byteLength,
-        ) as ArrayBuffer;
-        const file = new File([bytes], filename, { type: "application/zip" });
-        return audited(config, client, name, "pb_backup_upload", { sourcePath: source.resolved, filename }, () =>
+        const file = new File([await openAsBlob(source.resolved)], filename, { type: "application/zip" });
+        return auditedWrite(config, client, name, "pb_backup_upload", { sourcePath: source.resolved, filename }, () =>
           client.pb.backups.upload({ file }));
       } catch (error) {
         return toolError(errorMessage(error));
@@ -666,7 +566,7 @@ export function registerAdminTools(
     },
     async ({ instance, key, confirm_token }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         if (key.includes("/") || key.includes("\\") || key.includes("\0")) {
           throw new Error("Backup key must be a single safe filename.");
         }
@@ -697,7 +597,7 @@ export function registerAdminTools(
           args,
           preview,
         );
-        const result = await audited(config, client, name, "pb_backup_restore", args, () =>
+        const result = await auditedWrite(config, client, name, "pb_backup_restore", args, () =>
           client.pb.backups.restore(key));
         if ("isError" in result && result.isError) return result;
         const deadline = Date.now() + 30_000;
@@ -740,7 +640,7 @@ export function registerAdminTools(
     },
     async ({ instance, key, confirm_token }) => {
       try {
-        const { name, client } = instanceClient(clients, instance);
+        const { name, client } = instanceClient(clients, instance, "admin");
         if (key.includes("/") || key.includes("\\") || key.includes("\0")) {
           throw new Error("Backup key must be a single safe filename.");
         }
@@ -771,7 +671,7 @@ export function registerAdminTools(
           args,
           preview,
         );
-        return audited(config, client, name, "pb_backup_delete", args, () =>
+        return auditedWrite(config, client, name, "pb_backup_delete", args, () =>
           client.pb.backups.delete(key));
       } catch (error) {
         return toolError(errorMessage(error));
