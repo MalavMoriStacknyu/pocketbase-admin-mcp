@@ -347,6 +347,11 @@ export function registerRecordWriteTools(
         }
 
         if (deletes.length > 0) {
+          if (deletes.length !== requests.length) {
+            throw new Error(
+              "Delete-containing batches must contain deletes only. Use separate non-delete and delete batches.",
+            );
+          }
           const args = { requests };
           const preview = await deletePreview(
             client,

@@ -9,6 +9,7 @@ import { registerAuthRulesFileTools } from "./tools/auth-rules-files.js";
 import { registerAdminTools } from "./tools/admin-m5.js";
 import { registerDevTools } from "./tools/dev-m6.js";
 import { registerM6Extras } from "./m6.js";
+import { isToolAllowed, isToolAllowedForAnyInstance } from "./safety/tool-policy.js";
 import { toolOutputSchema, toolResult } from "./util/output.js";
 
 const healthOutputSchema = z.object({
@@ -94,6 +95,38 @@ export function createServer(config: AppConfig): McpServer {
     { name: "pocketbase-mcp", version: "0.1.0" },
     { maxToolInputElements: 10_000 },
   );
+
+  const sdkRegisterTool = server.registerTool.bind(server);
+  server.registerTool = ((name: string, options: object, callback: unknown) => {
+    if (!isToolAllowedForAnyInstance(config, name)) {
+      const registered = Reflect.apply(sdkRegisterTool, server, [name, options, callback]) as {
+        disable(): void;
+      };
+      registered.disable();
+      return registered;
+    }
+
+    const guardedCallback = async (args: unknown, context: unknown) => {
+      const instanceName = args && typeof args === "object" &&
+        "instance" in args && typeof args.instance === "string"
+        ? args.instance
+        : "default";
+      if (!isToolAllowed(config, instanceName, name)) {
+        return {
+          content: [{
+            type: "text" as const,
+            text: `Tool "${name}" is blocked for instance "${instanceName}" by MCP tool policy.`,
+          }],
+          isError: true,
+        };
+      }
+      if (typeof callback !== "function") {
+        throw new Error(`Invalid MCP callback for tool "${name}".`);
+      }
+      return Reflect.apply(callback, undefined, [args, context]);
+    };
+    return Reflect.apply(sdkRegisterTool, server, [name, options, guardedCallback]);
+  }) as typeof server.registerTool;
 
   if (config.toolsets.includes("core")) {
     server.registerTool(

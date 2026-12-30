@@ -27,11 +27,15 @@ export interface PocketBaseInstance {
   token?: string;
   email?: string;
   password?: string;
+  allowTools?: string[];
+  denyTools?: string[];
 }
 
 export interface AppConfig {
   instances: Record<string, PocketBaseInstance>;
   toolsets: Toolset[];
+  allowTools?: string[];
+  denyTools?: string[];
   dataDir?: string;
   stateDir: string;
   confirmationSecret?: string;
@@ -66,10 +70,19 @@ const authFields = {
   password: z.string().min(1).optional(),
 };
 
+const toolPatternSchema = z.array(
+  z.string().trim().min(1).max(255).regex(
+    /^[A-Za-z0-9_*?-]+$/,
+    "Tool patterns may contain letters, numbers, _, *, ?, and -",
+  ),
+).optional();
+
 const instanceFileSchema = z.object({
   url: urlSchema,
   ...authFields,
   mode: modeSchema.optional(),
+  allowTools: toolPatternSchema,
+  denyTools: toolPatternSchema,
 }).strict().superRefine((instance, context) => {
   if ((instance.email && !instance.password) || (!instance.email && instance.password)) {
     context.addIssue({
@@ -120,6 +133,8 @@ const environmentSchema = z.object({
   PB_PASSWORD: z.string().min(1).optional(),
   PB_MCP_MODE: modeSchema.default("readonly"),
   PB_MCP_TOOLSETS: z.string().default("core,schema,records"),
+  PB_MCP_ALLOW_TOOLS: z.string().optional(),
+  PB_MCP_DENY_TOOLS: z.string().optional(),
   PB_MCP_ALLOW_REMOTE_WRITES: z.enum(["true", "false"]).default("false"),
   PB_MCP_CONFIG: z.string().optional(),
   PB_MCP_DATA_DIR: z.string().min(1).optional(),
@@ -172,6 +187,22 @@ function parseToolsets(raw: string): Toolset[] {
   return [...new Set<Toolset>(["core", ...parsed])];
 }
 
+function parseToolPatterns(raw: string | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  const patterns = raw.split(",").map((item) => item.trim()).filter(Boolean);
+  if (patterns.length === 0) return undefined;
+  const parsed = z.array(
+    z.string().min(1).max(255).regex(
+      /^[A-Za-z0-9_*?-]+$/,
+      "Tool patterns may contain letters, numbers, _, *, ?, and -",
+    ),
+  ).safeParse(patterns);
+  if (!parsed.success) {
+    throw new Error(`Invalid tool pattern: ${validationMessage(parsed.error)}`);
+  }
+  return [...new Set(parsed.data)];
+}
+
 export function loadConfig(
   env: Record<string, string | undefined> = process.env,
   workingDirectory = process.cwd(),
@@ -208,6 +239,12 @@ export function loadConfig(
       ...(values.PB_TOKEN ? { token: values.PB_TOKEN } : {}),
       ...(values.PB_EMAIL ? { email: values.PB_EMAIL } : {}),
       ...(values.PB_PASSWORD ? { password: values.PB_PASSWORD } : {}),
+      ...(parseToolPatterns(values.PB_MCP_ALLOW_TOOLS)
+        ? { allowTools: parseToolPatterns(values.PB_MCP_ALLOW_TOOLS) }
+        : {}),
+      ...(parseToolPatterns(values.PB_MCP_DENY_TOOLS)
+        ? { denyTools: parseToolPatterns(values.PB_MCP_DENY_TOOLS) }
+        : {}),
     },
   };
   for (const [name, instance] of Object.entries(fileInstances)) {
@@ -241,6 +278,12 @@ export function loadConfig(
   return {
     instances,
     toolsets: enabledToolsets,
+    ...(parseToolPatterns(values.PB_MCP_ALLOW_TOOLS)
+      ? { allowTools: parseToolPatterns(values.PB_MCP_ALLOW_TOOLS) }
+      : {}),
+    ...(parseToolPatterns(values.PB_MCP_DENY_TOOLS)
+      ? { denyTools: parseToolPatterns(values.PB_MCP_DENY_TOOLS) }
+      : {}),
     ...(values.PB_MCP_DATA_DIR ? { dataDir: resolve(workingDirectory, values.PB_MCP_DATA_DIR) } : {}),
     stateDir: resolve(
       workingDirectory,

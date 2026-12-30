@@ -357,7 +357,7 @@ export function registerAdminTools(
               name,
               "pb_logs_truncate",
               {},
-              {},
+              preview,
             ),
           });
         }
@@ -368,7 +368,7 @@ export function registerAdminTools(
           name,
           "pb_logs_truncate",
           {},
-          {},
+          preview,
         );
         return audited(config, client, name, "pb_logs_truncate", {}, () =>
           client.pb.logs.truncate());

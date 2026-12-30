@@ -565,29 +565,8 @@ describe("PocketBase MCP stdio integration", () => {
         ],
       },
     });
-    expect(mixedPreview.isError).not.toBe(true);
-    const mixedToken = (mixedPreview.structuredContent as {
-      data: { confirm_token: string };
-    }).data.confirm_token;
-    const mixedExecuted = await writeClient.callTool({
-      name: "pb_records_batch",
-      arguments: {
-        requests: [
-          {
-            action: "create",
-            collection: "mcp_test_posts",
-            data: { title: "Mixed batch created" },
-          },
-          {
-            action: "delete",
-            collection: "mcp_test_posts",
-            id: recordId,
-          },
-        ],
-        confirm_token: mixedToken,
-      },
-    });
-    expect(mixedExecuted.isError).not.toBe(true);
+    expect(mixedPreview.isError).toBe(true);
+    expect(JSON.stringify(mixedPreview)).toContain("Delete-containing batches must contain deletes only");
 
     const beforeFailedBatch = await seedClient.collection("mcp_test_posts").getList(1, 1, {
       fields: "id",

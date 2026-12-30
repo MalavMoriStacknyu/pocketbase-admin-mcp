@@ -150,7 +150,7 @@ export function registerDevTools(
         outputPath: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
-      annotations: readAnnotations,
+      annotations: writeAnnotations,
     },
     async ({ instance, outputPath }) => {
       try {

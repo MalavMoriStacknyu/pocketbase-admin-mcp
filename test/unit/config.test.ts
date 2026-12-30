@@ -23,6 +23,16 @@ describe("loadConfig", () => {
     expect(config.toolsets).toEqual(["core", "schema", "records"]);
   });
 
+  it("parses global tool allow and deny patterns", () => {
+    const config = loadConfig({
+      PB_MCP_ALLOW_TOOLS: "pb_record_*,pb_health",
+      PB_MCP_DENY_TOOLS: "pb_record_delete",
+    });
+
+    expect(config.allowTools).toEqual(["pb_record_*", "pb_health"]);
+    expect(config.denyTools).toEqual(["pb_record_delete"]);
+  });
+
   it("rejects mixed or incomplete authentication credentials", () => {
     expect(() => loadConfig({ PB_TOKEN: "static-token", PB_EMAIL: "admin@example.invalid", PB_PASSWORD: "password" }))
       .toThrow("Set either PB_TOKEN or PB_EMAIL/PB_PASSWORD, not both");

@@ -77,6 +77,8 @@ Other supported settings:
 - `PB_MCP_MODE`: `readonly` (default), `write`, or `admin`
 - `PB_MCP_ALLOW_REMOTE_WRITES`: set to `true` to allow `write` or `admin` on a non-localhost server
 - `PB_MCP_TOOLSETS`: comma-separated toolsets; defaults to `core,schema,records`
+- `PB_MCP_ALLOW_TOOLS`: optional comma-separated tool allowlist; exact names and `*`/`?` patterns are supported
+- `PB_MCP_DENY_TOOLS`: optional comma-separated tool denylist; deny rules take precedence
 - `PB_MCP_DATA_DIR`: local PocketBase project path for later dev tools
 - `PB_MCP_STATE_DIR`: persistent audit and confirmation state directory; defaults to `~/.local/state/pocketbase-mcp`
 - `PB_MCP_CONFIRMATION_SECRET`: stable secret of at least 32 characters, required for record deletes
@@ -88,6 +90,33 @@ Other supported settings:
 The core toolset is always enabled. Credentials are not returned by tools or
 logged. Grant only the access required, and do not point a future `admin` mode
 at production.
+
+### Individual tool policies
+
+Use `PB_MCP_ALLOW_TOOLS` and `PB_MCP_DENY_TOOLS` to restrict registration and
+calls. Both accept comma-separated exact tool names or `*`/`?` patterns.
+Deny rules take precedence over allow rules.
+
+```sh
+PB_MCP_ALLOW_TOOLS='pb_health,pb_overview,pb_records_*' \
+PB_MCP_DENY_TOOLS='pb_record_delete,pb_records_batch' \
+npm start
+```
+
+Named instances can also set `allowTools` and `denyTools`:
+
+```json
+{
+  "instances": {
+    "production": {
+      "url": "https://pb.example.com",
+      "mode": "readonly",
+      "allowTools": ["pb_health", "pb_overview", "pb_records_*"],
+      "denyTools": ["*_delete", "*_batch"]
+    }
+  }
+}
+```
 
 ## MCP client configuration
 
