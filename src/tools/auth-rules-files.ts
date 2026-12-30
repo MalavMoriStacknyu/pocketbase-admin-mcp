@@ -171,7 +171,7 @@ export function registerAuthRulesFileTools(
           return toolResult(`Auth methods (instance "${name}")`, result);
         } catch (error) {
           return toolError(errorMessage(error));
-        }
+               }
       },
     );
 
@@ -273,6 +273,181 @@ export function registerAuthRulesFileTools(
     );
 
     server.registerTool(
+      "pb_user_confirm_verification",
+      {
+        description: "Confirm an auth-record email verification token. Requires write/admin mode and confirmation.",
+        inputSchema: z.object({
+          instance: instanceInput,
+          collection: collectionInput,
+          verificationToken: z.string().min(1).max(4096),
+          confirm_token: z.string().min(1).max(4096).optional(),
+        }),
+        outputSchema: toolOutputSchema,
+        annotations: destructiveAnnotations,
+      },
+      async ({ instance, collection, verificationToken, confirm_token }) => {
+        try {
+          const { name, client } = instanceClient(clients, instance);
+          const resolved = await authCollection(client, collection);
+          const args = { collection: resolved.name, verificationToken };
+          const preview = { collection: resolved.name };
+          if (!confirm_token) {
+            return toolResult("Email verification confirmation preview.", {
+              action: "preview",
+              ...preview,
+              confirm_token: createConfirmation(
+                config.confirmationSecret,
+                name,
+                "pb_user_confirm_verification",
+                args,
+                preview,
+              ),
+            });
+          }
+          await consumeConfirmation(
+            config.stateDir,
+            config.confirmationSecret,
+            confirm_token,
+            name,
+            "pb_user_confirm_verification",
+            args,
+            preview,
+          );
+          return auditedWrite(
+            config,
+            client,
+            name,
+            "pb_user_confirm_verification",
+            args,
+            () => client.pb.collection(resolved.name).confirmVerification(verificationToken),
+          );
+        } catch (error) {
+          return toolError(errorMessage(error));
+ }
+      },
+    );
+
+    server.registerTool(
+      "pb_user_confirm_password_reset",
+      {
+        description: "Confirm a password-reset token and set a new password. Requires write/admin mode and confirmation.",
+        inputSchema: z.object({
+          instance: instanceInput,
+          collection: collectionInput,
+          passwordResetToken: z.string().min(1).max(4096),
+          password: z.string().min(8).max(4096),
+          passwordConfirm: z.string().min(8).max(4096),
+          confirm_token: z.string().min(1).max(4096).optional(),
+        }),
+        outputSchema: toolOutputSchema,
+        annotations: destructiveAnnotations,
+      },
+      async ({ instance, collection, passwordResetToken, password, passwordConfirm, confirm_token }) => {
+        try {
+          const { name, client } = instanceClient(clients, instance);
+          const resolved = await authCollection(client, collection);
+          if (password !== passwordConfirm) {
+            throw new Error("password and passwordConfirm must match.");
+          }
+          const args = { collection: resolved.name, passwordResetToken, password, passwordConfirm };
+          const preview = { collection: resolved.name };
+          if (!confirm_token) {
+            return toolResult("Password reset preview; call again with confirm_token.", {
+              action: "preview",
+              ...preview,
+              confirm_token: createConfirmation(
+                config.confirmationSecret,
+                name,
+                "pb_user_confirm_password_reset",
+                args,
+                preview,
+              ),
+            });
+          }
+          await consumeConfirmation(
+            config.stateDir,
+            config.confirmationSecret,
+            confirm_token,
+            name,
+            "pb_user_confirm_password_reset",
+            args,
+            preview,
+          );
+          return auditedWrite(
+            config,
+            client,
+            name,
+            "pb_user_confirm_password_reset",
+            args,
+            () => client.pb.collection(resolved.name).confirmPasswordReset(
+              passwordResetToken,
+              password,
+              passwordConfirm,
+            ),
+          );
+        } catch (error) {
+          return toolError(errorMessage(error));
+        }
+      },
+    );
+
+    server.registerTool(
+      "pb_user_confirm_email_change",
+      {
+        description: "Confirm an auth-record email-change token. Requires write/admin mode and confirmation.",
+        inputSchema: z.object({
+          instance: instanceInput,
+          collection: collectionInput,
+          emailChangeToken: z.string().min(1).max(4096),
+          password: z.string().min(8).max(4096),
+          confirm_token: z.string().min(1).max(4096).optional(),
+        }),
+        outputSchema: toolOutputSchema,
+        annotations: destructiveAnnotations,
+      },
+      async ({ instance, collection, emailChangeToken, password, confirm_token }) => {
+        try {
+          const { name, client } = instanceClient(clients, instance);
+          const resolved = await authCollection(client, collection);
+          const args = { collection: resolved.name, emailChangeToken, password };
+          const preview = { collection: resolved.name };
+          if (!confirm_token) {
+            return toolResult("Email-change confirmation preview.", {
+              action: "preview",
+              ...preview,
+              confirm_token: createConfirmation(
+                config.confirmationSecret,
+                name,
+                "pb_user_confirm_email_change",
+                args,
+                preview,
+              ),
+            });
+          }
+          await consumeConfirmation(
+            config.stateDir,
+            config.confirmationSecret,
+            confirm_token,
+            name,
+            "pb_user_confirm_email_change",
+            args,
+            preview,
+          );
+          return auditedWrite(
+            config,
+            client,
+            name,
+            "pb_user_confirm_email_change",
+            args,
+            () => client.pb.collection(resolved.name).confirmEmailChange(emailChangeToken, password),
+          );
+        } catch (error) {
+          return toolError(errorMessage(error));
+        }
+      },
+    );
+
+    server.registerTool(
       "pb_user_request_email_change",
       {
         description: "Impersonate one auth user briefly and request an email change. Admin mode only; never returns the impersonation token.",
@@ -302,6 +477,138 @@ export function registerAuthRulesFileTools(
             outcome: "success",
           });
           return toolResult("Email-change request sent", result);
+        } catch (error) {
+          return toolError(errorMessage(error));
+        }
+      },
+    );
+
+    server.registerTool(
+      "pb_user_request_otp",
+      {
+        description: "Send a one-time password to an auth collection email. The returned otpId is needed for the next step.",
+        inputSchema: z.object({
+          instance: instanceInput,
+          collection: collectionInput,
+          email: z.string().email(),
+        }),
+        outputSchema: toolOutputSchema,
+        annotations: writeAnnotations,
+      },
+      async ({ instance, collection, email }) => {
+        try {
+          const { name, client } = instanceClient(clients, instance);
+          const resolved = await authCollection(client, collection);
+          return auditedWrite(
+            config,
+            client,
+            name,
+            "pb_user_request_otp",
+            { collection: resolved.name, email },
+            () => client.pb.collection(resolved.name).requestOTP(email),
+          );
+        } catch (error) {
+          return toolError(errorMessage(error));
+        }
+      },
+    );
+
+    server.registerTool(
+      "pb_user_auth_otp",
+      {
+        description: "Authenticate with an otpId and OTP password. Confirmation is required; the auth token is never returned.",
+        inputSchema: z.object({
+          instance: instanceInput,
+          collection: collectionInput,
+          otpId: z.string().min(1).max(4096),
+          password: z.string().min(1).max(4096),
+          confirm_token: z.string().min(1).max(4096).optional(),
+        }),
+        outputSchema: toolOutputSchema,
+        annotations: destructiveAnnotations,
+      },
+      async ({ instance, collection, otpId, password, confirm_token }) => {
+        try {
+          const { name, client } = instanceClient(clients, instance);
+          const resolved = await authCollection(client, collection);
+          const args = { collection: resolved.name, otpId, password };
+          const preview = { collection: resolved.name };
+          if (!confirm_token) {
+            return toolResult("OTP authentication preview.", {
+              action: "preview",
+              ...preview,
+              confirm_token: createConfirmation(
+                config.confirmationSecret,
+                name,
+                "pb_user_auth_otp",
+                args,
+                preview,
+              ),
+            });
+          }
+          await consumeConfirmation(
+            config.stateDir,
+            config.confirmationSecret,
+            confirm_token,
+            name,
+            "pb_user_auth_otp",
+            args,
+            preview,
+          );
+          const result = await client.write(() =>
+            client.pb.collection(resolved.name).authWithOTP(otpId, password));
+          await appendAudit(config.stateDir, {
+            instance: name,
+            tool: "pb_user_auth_otp",
+            arguments: { collection: resolved.name, otpId, password },
+            outcome: "success",
+          });
+          const record = result.record as { id?: string } | undefined;
+          return toolResult("OTP authentication succeeded", {
+            authenticated: true,
+            recordId: record?.id ?? null,
+            credentialReturned: false,
+          });
+        } catch (error) {
+          try {
+            await appendAudit(config.stateDir, {
+              instance: instance ?? "default",
+              tool: "pb_user_auth_otp",
+              arguments: { collection, otpId, password },
+              outcome: "failure",
+            });
+          } catch {
+            // Preserve the original authentication error.
+          }
+          return toolError(errorMessage(error));
+        }
+      },
+    );
+
+    server.registerTool(
+      "pb_auth_refresh",
+      {
+        description: "Refresh an auth collection token internally and return only the record identity and validity.",
+        inputSchema: z.object({
+          instance: instanceInput,
+          collection: collectionInput.optional(),
+        }),
+        outputSchema: toolOutputSchema,
+        annotations: readAnnotations,
+      },
+      async ({ instance, collection }) => {
+        try {
+          const { name, client } = instanceClient(clients, instance);
+          const resolved = await authCollection(client, collection ?? "_superusers");
+          const result = await client.read(() =>
+            client.pb.collection(resolved.name).authRefresh());
+          const record = result.record as { id?: string } | undefined;
+          return toolResult(`Auth refresh (instance "${name}")`, {
+            collection: resolved.name,
+            recordId: record?.id ?? null,
+            valid: client.pb.authStore.isValid,
+            credentialReturned: false,
+          });
         } catch (error) {
           return toolError(errorMessage(error));
         }

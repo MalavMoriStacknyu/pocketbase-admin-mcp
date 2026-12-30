@@ -1116,6 +1116,12 @@ describe("PocketBase MCP stdio integration", () => {
       "pb_user_update",
       "pb_user_request_verification",
       "pb_user_request_password_reset",
+      "pb_user_confirm_verification",
+      "pb_user_confirm_password_reset",
+      "pb_user_confirm_email_change",
+      "pb_user_request_otp",
+      "pb_user_auth_otp",
+      "pb_auth_refresh",
       "pb_user_request_email_change",
       "pb_user_impersonate",
       "pb_external_auths_list",
@@ -1135,6 +1141,15 @@ describe("PocketBase MCP stdio integration", () => {
       arguments: { collection: authCollection.name },
     });
     expect(authMethods.isError).not.toBe(true);
+
+    const authRefresh = await m4Client.callTool({
+      name: "pb_auth_refresh",
+      arguments: { collection: "_superusers" },
+    });
+    expect(authRefresh.isError).not.toBe(true);
+    expect(authRefresh.structuredContent).toMatchObject({
+      data: { credentialReturned: false },
+    });
 
     const rulesGet = await m4Client.callTool({
       name: "pb_rules_get",
