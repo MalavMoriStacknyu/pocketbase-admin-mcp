@@ -787,6 +787,16 @@ describe("PocketBase MCP stdio integration", () => {
       status: 404,
     });
 
+    const reusedDeleteToken = await writeClient.callTool({
+      name: "pb_record_delete",
+      arguments: {
+        collection: parentCollection.name,
+        id: parent.id,
+        confirm_token: previewData.confirm_token,
+      },
+    });
+    expect(reusedDeleteToken.isError).toBe(true);
+
     const batchParent = await seedClient.collection(parentCollection.name).create({ title: "Batch cascade parent" });
     const batchChild = await seedClient.collection(childCollection.name).create({
       title: "Batch cascade child",
