@@ -20,6 +20,7 @@ describe("PocketBase tool output", () => {
     expect(toolResult("Preview", { confirm_token: "one-time-token" }).structuredContent.data)
       .toEqual({ confirm_token: "one-time-token" });
     expect(redactSecrets({ access_token: "hidden" })).toEqual({ access_token: "[REDACTED]" });
+    expect(redactSecrets({ otpId: "hidden-otp-id" })).toEqual({ otpId: "[REDACTED]" });
   });
 
   it("trims oversized list results and reports how to continue", () => {
