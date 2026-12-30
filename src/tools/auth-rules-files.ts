@@ -970,7 +970,7 @@ export function registerAuthRulesFileTools(
           }
           if (["create", "update", "delete"].includes(action) &&
               client.config.disposable !== true) {
-            throw new Error("Write-rule tests require PB_MCP_DISPOSABLE=true or disposable:true for this instance.");
+            throw new Error("Write-rule tests require a disposable instance; set disposable:true in PB_MCP_CONFIG for named instances or PB_MCP_DISPOSABLE=true for the default instance.");
           }
 
           let testClient: PocketBase;

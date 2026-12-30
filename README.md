@@ -121,7 +121,7 @@ working directory.
 | `PB_MCP_TRANSPORT` | `stdio` | Server transport: `stdio` or `http`. |
 | `PB_MCP_HTTP_HOST` | `127.0.0.1` | HTTP bind host; only `localhost`, `127.0.0.1`, or `::1` are accepted. |
 | `PB_MCP_HTTP_PORT` | `8080` | HTTP port, from 1 through 65535. |
-| `PB_MCP_HTTP_TOKEN` | unset | Required bearer token when using HTTP transport. |
+| `PB_MCP_HTTP_TOKEN` | unset | Required bearer token (at least 32 characters) when using HTTP transport. |
 
 ### Toolsets and access modes
 
@@ -404,7 +404,7 @@ Streamable HTTP is optional:
 PB_MCP_TRANSPORT=http \
 PB_MCP_HTTP_HOST=127.0.0.1 \
 PB_MCP_HTTP_PORT=8080 \
-PB_MCP_HTTP_TOKEN='replace-with-a-long-random-secret' \
+PB_MCP_HTTP_TOKEN='replace-with-at-least-32-random-characters' \
 npm start
 ```
 

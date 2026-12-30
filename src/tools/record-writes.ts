@@ -603,7 +603,7 @@ export function registerRecordWriteTools(
         const { name, client } = instanceClient(clients, instance);
         if (client.config.disposable !== true) {
           throw new Error(
-            `Seeding requires disposable:true or PB_MCP_DISPOSABLE=true for instance "${name}".`,
+            `Seeding requires a disposable instance; set disposable:true in PB_MCP_CONFIG for named instances or PB_MCP_DISPOSABLE=true for the default instance (current instance: "${name}").`,
           );
         }
         const resolved = await writableCollection(client, collection);

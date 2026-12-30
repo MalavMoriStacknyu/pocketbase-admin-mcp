@@ -143,7 +143,7 @@ const environmentSchema = z.object({
   PB_MCP_DATA_DIR: z.string().min(1).optional(),
   PB_MCP_STATE_DIR: z.string().min(1).optional(),
   PB_MCP_CONFIRMATION_SECRET: z.string().min(32).optional(),
-  PB_MCP_HTTP_TOKEN: z.string().min(1).optional(),
+  PB_MCP_HTTP_TOKEN: z.string().min(32).optional(),
   PB_MCP_HTTP_HOST: z.string().min(1).default("127.0.0.1"),
   PB_MCP_HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(8080),
   PB_MCP_TRANSPORT: z.enum(transports).default("stdio"),
@@ -255,9 +255,6 @@ export function loadConfig(
     instances[name] = {
       ...instance,
       mode: instance.mode ?? values.PB_MCP_MODE,
-      ...(instance.disposable === true || values.PB_MCP_DISPOSABLE === "true"
-        ? { disposable: true }
-        : {}),
     };
   }
 

@@ -107,19 +107,38 @@ describe("loadConfig", () => {
       .toThrow("PB_MCP_HTTP_TOKEN is required");
     expect(() => loadConfig({
       PB_MCP_TRANSPORT: "http",
-      PB_MCP_HTTP_TOKEN: "http-secret",
+      PB_MCP_HTTP_TOKEN: "x".repeat(31),
+    })).toThrow("PB_MCP_HTTP_TOKEN");
+    expect(() => loadConfig({
+      PB_MCP_TRANSPORT: "http",
+      PB_MCP_HTTP_TOKEN: "http-secret-0123456789abcdefghijklmnop",
       PB_MCP_HTTP_HOST: "0.0.0.0",
     })).toThrow("PB_MCP_HTTP_HOST must be localhost");
+    const httpToken = "x".repeat(32);
     expect(loadConfig({
       PB_MCP_TRANSPORT: "http",
-      PB_MCP_HTTP_TOKEN: "http-secret",
+      PB_MCP_HTTP_TOKEN: httpToken,
       PB_MCP_HTTP_HOST: "127.0.0.1",
       PB_MCP_HTTP_PORT: "8091",
     })).toMatchObject({
-      httpToken: "http-secret",
+      httpToken,
       httpHost: "127.0.0.1",
       httpPort: 8091,
       transport: "http",
     });
+  });
+});
+
+describe("disposable instances", () => {
+  it("does not apply PB_MCP_DISPOSABLE to named instances", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-disposable-"));
+    tempDirectories.push(dir);
+    const path = join(dir, "config.json");
+    writeFileSync(path, JSON.stringify({
+      instances: { other: { url: "http://127.0.0.1:9000", disposable: false } },
+    }));
+    const config = loadConfig({ PB_MCP_DISPOSABLE: "true", PB_MCP_CONFIG: path });
+    expect(config.instances.default?.disposable).toBe(true);
+    expect(config.instances.other?.disposable).toBe(false);
   });
 });

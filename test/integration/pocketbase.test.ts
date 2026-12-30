@@ -1784,7 +1784,7 @@ describe("PocketBase MCP stdio integration", () => {
     env.PB_MCP_TRANSPORT = "http";
     env.PB_MCP_HTTP_HOST = "127.0.0.1";
     env.PB_MCP_HTTP_PORT = String(httpPort);
-    env.PB_MCP_HTTP_TOKEN = "m6-http-bearer-secret";
+    env.PB_MCP_HTTP_TOKEN = "m6-http-bearer-secret-0123456789abcdef";
     env.PB_MCP_DENY_TOOLS = "pb_health";
 
     httpProcess = spawn(process.execPath, [resolve("dist/index.js")], {
@@ -1820,7 +1820,7 @@ describe("PocketBase MCP stdio integration", () => {
     const httpClient = new Client({ name: "pocketbase-mcp-http-integration", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(httpUrl, {
       requestInit: {
-        headers: { authorization: "Bearer m6-http-bearer-secret" },
+        headers: { authorization: "Bearer m6-http-bearer-secret-0123456789abcdef" },
       },
     });
     await httpClient.connect(transport);

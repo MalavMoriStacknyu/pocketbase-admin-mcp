@@ -15,12 +15,12 @@ function isSecretKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (normalized === "confirmtoken") return false;
   if (normalized === "otpid") return true;
+  // Match secret-shaped names only, so fields such as tokenCount or secretary stay readable.
   return normalized.includes("password") ||
-    normalized.includes("token") ||
-    normalized.includes("secret") ||
     normalized.includes("apikey") ||
-    normalized.startsWith("smtp") ||
-    normalized.startsWith("s3");
+    /(tokens?|tokenkey|secrets?|secretkey|accesskey)$/.test(normalized) ||
+    normalized === "smtp" ||
+    normalized === "s3";
 }
 
 // Auth-collection options whose names look secret; redacting them whole breaks schema export/import.
