@@ -174,8 +174,9 @@ as untrusted data, and are bounded to about 50,000 characters.
 ## Record write tools (M2)
 
 Set `PB_MCP_MODE=write` to enable `pb_record_create`, `pb_record_update`,
-`pb_record_delete`, and `pb_records_batch` for configured instances in write or
-admin mode. The handlers enforce each selected instance's mode; writes to `_`
+`pb_record_delete`, `pb_records_bulk_update`, `pb_records_bulk_delete`, and
+`pb_records_batch` for configured instances in write or admin mode. The handlers
+enforce each selected instance's mode; writes to `_`
 system collections require admin mode. Readonly instances do not permit writes.
 
 Delete tools first return an impact preview and a five-minute, HMAC-signed
@@ -185,6 +186,12 @@ is single-use across process restarts. Configure
 `PB_MCP_STATE_DIR` persistent so used tokens remain consumed. Cascade previews
 include cascaded record counts and file references; previews above 10,000
 records are refused rather than reported incompletely.
+
+Bulk record tools use placeholder filter expressions and the transactional batch
+API. Both `pb_records_bulk_update` and `pb_records_bulk_delete` preview the
+matched record IDs and require confirmation. Bulk delete previews also include
+cascade impact and file references. The batch must be enabled and within
+`batch.maxRequests`; there is no non-atomic fallback.
 
 Every attempted PocketBase record mutation is appended to `audit.jsonl` under
 the state directory, with secret-like argument fields redacted. Keep the state

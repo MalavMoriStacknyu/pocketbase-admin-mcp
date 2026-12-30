@@ -466,6 +466,8 @@ describe("PocketBase MCP stdio integration", () => {
     const { tools } = await writeClient.listTools();
     expect(tools.map((tool) => tool.name)).toContain("pb_record_create");
     expect(tools.map((tool) => tool.name)).toContain("pb_records_batch");
+    expect(tools.map((tool) => tool.name)).toContain("pb_records_bulk_update");
+    expect(tools.map((tool) => tool.name)).toContain("pb_records_bulk_delete");
 
     const created = await writeClient.callTool({
       name: "pb_record_create",
@@ -547,6 +549,54 @@ describe("PocketBase MCP stdio integration", () => {
     expect(batch.structuredContent).toMatchObject({
       data: [{ status: 200 }, { status: 200 }],
     });
+
+    const bulkUpdatePreview = await writeClient.callTool({
+      name: "pb_records_bulk_update",
+      arguments: {
+        collection: "mcp_test_posts",
+        filter: "title = {:title}",
+        filterParams: { title: "Batch created" },
+        data: { title: "Bulk updated" },
+      },
+    });
+    expect(bulkUpdatePreview.isError).not.toBe(true);
+    const bulkUpdateToken = (bulkUpdatePreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    const bulkUpdateExecuted = await writeClient.callTool({
+      name: "pb_records_bulk_update",
+      arguments: {
+        collection: "mcp_test_posts",
+        filter: "title = {:title}",
+        filterParams: { title: "Batch created" },
+        data: { title: "Bulk updated" },
+        confirm_token: bulkUpdateToken,
+      },
+    });
+    expect(bulkUpdateExecuted.isError).not.toBe(true);
+
+    const bulkDeletePreview = await writeClient.callTool({
+      name: "pb_records_bulk_delete",
+      arguments: {
+        collection: "mcp_test_posts",
+        filter: "title = {:title}",
+        filterParams: { title: "Bulk updated" },
+      },
+    });
+    expect(bulkDeletePreview.isError).not.toBe(true);
+    const bulkDeleteToken = (bulkDeletePreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    const bulkDeleteExecuted = await writeClient.callTool({
+      name: "pb_records_bulk_delete",
+      arguments: {
+        collection: "mcp_test_posts",
+        filter: "title = {:title}",
+        filterParams: { title: "Bulk updated" },
+        confirm_token: bulkDeleteToken,
+      },
+    });
+    expect(bulkDeleteExecuted.isError).not.toBe(true);
 
     const mixedPreview = await writeClient.callTool({
       name: "pb_records_batch",

@@ -205,6 +205,55 @@ async function deletePreview(
   };
 }
 
+async function matchingRecordIds(
+  client: PocketBaseClient,
+  collection: string,
+  filter: string,
+): Promise<string[]> {
+  const ids: string[] = [];
+  const maxAffectedRecords = 10_000;
+  const firstPage = await client.pb.collection(collection).getList(1, 200, {
+    filter,
+    fields: "id",
+  });
+  if (firstPage.totalItems > maxAffectedRecords) {
+    throw new Error(
+      `Bulk operation exceeds ${maxAffectedRecords} matching records; narrow the filter.`,
+    );
+  }
+  ids.push(...firstPage.items.map((record) => record.id));
+  for (let page = 2; page <= firstPage.totalPages; page += 1) {
+    const result = await client.pb.collection(collection).getList(page, 200, {
+      filter,
+      fields: "id",
+    });
+    ids.push(...result.items.map((record) => record.id));
+  }
+  return ids;
+}
+
+async function requireEnabledBatch(
+  client: PocketBaseClient,
+  requestCount: number,
+): Promise<number> {
+  const settings = await client.read(() => client.pb.settings.getAll());
+  const batchSettings = settings.batch as { enabled?: unknown; maxRequests?: unknown } | undefined;
+  if (batchSettings?.enabled !== true) {
+    throw new Error(
+      "PocketBase batch API is disabled. Enable batch.enabled in PocketBase settings; no non-atomic fallback was attempted.",
+    );
+  }
+  const maxRequests = typeof batchSettings.maxRequests === "number"
+    ? batchSettings.maxRequests
+    : 0;
+  if (maxRequests > 0 && requestCount > maxRequests) {
+    throw new Error(
+      `Bulk operation has ${requestCount} updates/deletes, exceeding PocketBase batch.maxRequests (${maxRequests}); narrow the filter.`,
+    );
+  }
+  return maxRequests;
+}
+
 export function registerRecordWriteTools(
   server: McpServer,
   config: AppConfig,
@@ -262,6 +311,112 @@ export function registerRecordWriteTools(
   );
 
   server.registerTool(
+    "pb_records_bulk_update",
+    {
+      description: "Preview and transactionally update every record matching a PocketBase filter.",
+      inputSchema: z.object({
+        ...commonInput,
+        collection: collectionInput,
+        filter: z.string().min(1).max(20_000),
+        filterParams: z.record(z.string(), z.unknown()).optional(),
+        data: recordDataInput,
+        dry_run: z.boolean().default(false),
+        confirm_token: z.string().min(1).max(4096).optional(),
+      }),
+      outputSchema: toolOutputSchema,
+      annotations: destructiveAnnotations,
+    },
+    async ({ instance, collection, filter, filterParams, data, dry_run, confirm_token }) => {
+      try {
+        const { name, client } = instanceClient(clients, instance);
+        const resolved = await writableCollection(client, collection);
+        const compiledFilter = client.pb.filter(filter, filterParams);
+        const recordIds = await matchingRecordIds(client, resolved.name, compiledFilter);
+        if (recordIds.length === 0) {
+          return toolResult("Bulk update matched no records", {
+            action: "update",
+            collection: resolved.name,
+            matchedRecords: 0,
+            wouldMutate: false,
+          });
+        }
+        await requireEnabledBatch(client, recordIds.length);
+        const preview = {
+          collection: resolved.name,
+          matchedRecords: recordIds.length,
+          data,
+        };
+        const args = {
+          collection: resolved.name,
+          filter: compiledFilter,
+          recordIds,
+          data,
+        };
+        if (dry_run) {
+          return toolResult("Bulk update dry run", {
+            action: "update",
+            preview,
+            wouldMutate: true,
+          });
+        }
+        if (!confirm_token) {
+          return toolResult(
+            "Bulk update preview; call again with the returned confirm_token within 5 minutes.",
+            {
+              action: "preview",
+              ...preview,
+              confirm_token: createConfirmation(
+                config.confirmationSecret,
+                name,
+                "pb_records_bulk_update",
+                args,
+                preview,
+              ),
+            },
+          );
+        }
+
+        const latestIds = await matchingRecordIds(client, resolved.name, compiledFilter);
+        if (latestIds.length === 0) {
+          throw new Error("No records match the bulk update filter anymore; preview and confirm again.");
+        }
+        await requireEnabledBatch(client, latestIds.length);
+        const latestArgs = {
+          collection: resolved.name,
+          filter: compiledFilter,
+          recordIds: latestIds,
+          data,
+        };
+        await consumeConfirmation(
+          config.stateDir,
+          config.confirmationSecret,
+          confirm_token,
+          name,
+          "pb_records_bulk_update",
+          latestArgs,
+          preview,
+        );
+        return auditedWrite(
+          config,
+          client,
+          name,
+          "pb_records_bulk_update",
+          args,
+          async () => {
+            const batch = client.pb.createBatch();
+            for (const id of latestIds) {
+              batch.collection(resolved.name).update(id, data);
+            }
+            return batch.send();
+          },
+        );
+      } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
+
+  server.registerTool(
     "pb_record_delete",
     {
       description: 'Preview and then delete a record with its cascade-affected records. Requires write or admin mode and a matching one-time confirm_token. Example: {"collection":"posts","id":"RECORD_ID"}.',
@@ -307,6 +462,109 @@ export function registerRecordWriteTools(
         );
         return auditedWrite(config, client, name, "pb_record_delete", args, () =>
           client.pb.collection(resolved.name).delete(id));
+      } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "pb_records_bulk_delete",
+    {
+      description: "Preview and transactionally delete every record matching a PocketBase filter.",
+      inputSchema: z.object({
+        ...commonInput,
+        collection: collectionInput,
+        filter: z.string().min(1).max(20_000),
+        filterParams: z.record(z.string(), z.unknown()).optional(),
+        dry_run: z.boolean().default(false),
+        confirm_token: z.string().min(1).max(4096).optional(),
+      }),
+      outputSchema: toolOutputSchema,
+      annotations: destructiveAnnotations,
+    },
+    async ({ instance, collection, filter, filterParams, dry_run, confirm_token }) => {
+      try {
+        const { name, client } = instanceClient(clients, instance);
+        const resolved = await writableCollection(client, collection);
+        const compiledFilter = client.pb.filter(filter, filterParams);
+        const recordIds = await matchingRecordIds(client, resolved.name, compiledFilter);
+        if (recordIds.length === 0) {
+          return toolResult("Bulk delete matched no records", {
+            action: "delete",
+            collection: resolved.name,
+            matchedRecords: 0,
+            wouldMutate: false,
+          });
+        }
+        await requireEnabledBatch(client, recordIds.length);
+        const preview = await deletePreview(
+          client,
+          recordIds.map((id) => ({ collection: resolved.name, id })),
+        );
+        const args = {
+          collection: resolved.name,
+          filter: compiledFilter,
+          recordIds,
+        };
+        if (dry_run) {
+          return toolResult("Bulk delete dry run", {
+            action: "delete",
+            preview,
+            wouldMutate: true,
+          });
+        }
+        if (!confirm_token) {
+          return toolResult(
+            "Bulk delete preview; call again with the returned confirm_token within 5 minutes.",
+            {
+              action: "preview",
+              ...preview,
+              confirm_token: createConfirmation(
+                config.confirmationSecret,
+                name,
+                "pb_records_bulk_delete",
+                args,
+                preview,
+              ),
+            },
+          );
+        }
+
+        const latestIds = await matchingRecordIds(client, resolved.name, compiledFilter);
+        const latestPreview = await deletePreview(
+          client,
+          latestIds.map((id) => ({ collection: resolved.name, id })),
+        );
+        const latestArgs = {
+          collection: resolved.name,
+          filter: compiledFilter,
+          recordIds: latestIds,
+        };
+        await requireEnabledBatch(client, latestIds.length);
+        await consumeConfirmation(
+          config.stateDir,
+          config.confirmationSecret,
+          confirm_token,
+          name,
+          "pb_records_bulk_delete",
+          latestArgs,
+          latestPreview,
+        );
+        return auditedWrite(
+          config,
+          client,
+          name,
+          "pb_records_bulk_delete",
+          args,
+          async () => {
+            const batch = client.pb.createBatch();
+            for (const id of latestIds) {
+              batch.collection(resolved.name).delete(id);
+            }
+            return batch.send();
+          },
+        );
       } catch (error) {
         return toolError(errorMessage(error));
       }
