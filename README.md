@@ -4,6 +4,25 @@ An MCP server for inspecting and operating PocketBase. This build completes M0 t
 guarded record and schema writes, auth/rules/files, admin/SQL/backups, dev tools,
 resources/prompts, local HTTP transport, and npm packaging.
 
+## Contents
+
+- [Requirements](#requirements)
+- [Run locally](#run-locally)
+- [Package installation](#package)
+- [Configuration](#configuration)
+- [MCP client configuration](#mcp-client-configuration)
+- [Toolsets and access modes](#toolsets-and-access-modes)
+- [Read-only tools](#read-only-tools-m0-m1)
+- [Record operations](#record-write-tools-m2)
+- [Schema operations](#schema-tools-m3)
+- [Auth, rules, and files](#auth-rules-and-file-tools-m4)
+- [Admin and SQL](#admin-tools-m5)
+- [Developer tools, resources, prompts, and HTTP](#dev-tools-resources-prompts-and-http-m6)
+- [Docker](#docker)
+- [Security guidance](#security)
+- [Tests](#tests)
+- [License](#license)
+
 ## Requirements
 
 - Node.js 24+
@@ -52,6 +71,13 @@ Alternatively set both `PB_EMAIL` and `PB_PASSWORD`. Password login uses the
 `_superusers` collection, reauthenticates before token expiry, and handles one
 reauthentication after a 401. MFA password logins require a superuser token.
 
+## Configuration
+
+The default instance is configured through `PB_URL` and either `PB_TOKEN` or
+the pair `PB_EMAIL` and `PB_PASSWORD`. Do not set both authentication methods.
+`PB_URL` defaults to the local PocketBase URL shown above. A named instance can
+override the default mode and can use a token or email/password pair.
+
 ### Multiple instances
 
 Set `PB_MCP_CONFIG` to a JSON file containing additional named instances:
@@ -69,28 +95,67 @@ Set `PB_MCP_CONFIG` to a JSON file containing additional named instances:
 ```
 
 The `default` instance always comes from environment variables. Each named
-instance may set `url`, `token` or `email`/`password`, and `mode`.
+instance may set `url`, `token` or `email`/`password`, `mode`, and per-instance
+tool policies. Instance names may contain letters, numbers, `_`, and `-`.
 Keep this file private and out of version control if it contains credentials.
+Paths in `PB_MCP_CONFIG` and `PB_MCP_DATA_DIR` are resolved from the server's
+working directory.
 
-Other supported settings:
+### Environment variables
 
-- `PB_MCP_MODE`: `readonly` (default), `write`, or `admin`
-- `PB_MCP_ALLOW_REMOTE_WRITES`: set to `true` to allow `write` or `admin` on a non-localhost server
-- `PB_MCP_TOOLSETS`: comma-separated toolsets; defaults to `core,schema,records`
-- `PB_MCP_ALLOW_TOOLS`: optional comma-separated tool allowlist; exact names and `*`/`?` patterns are supported
-- `PB_MCP_DENY_TOOLS`: optional comma-separated tool denylist; deny rules take precedence
-- `PB_MCP_DISPOSABLE`: set to `true` to permit write-rule mutation tests for the default instance
-- `PB_MCP_DATA_DIR`: local PocketBase project path for later dev tools
-- `PB_MCP_STATE_DIR`: persistent audit and confirmation state directory; defaults to `~/.local/state/pocketbase-mcp`
-- `PB_MCP_CONFIRMATION_SECRET`: stable secret of at least 32 characters, required for record deletes
-- `PB_MCP_HTTP_TOKEN`: required bearer token for HTTP transport
-- `PB_MCP_TRANSPORT`: `stdio` (default) or `http`
-- `PB_MCP_HTTP_HOST`: HTTP bind host; default `127.0.0.1`
-- `PB_MCP_HTTP_PORT`: HTTP port; default `8080`
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PB_URL` | `http://127.0.0.1:8090` | URL for the default PocketBase instance. Remote URLs must use HTTPS. |
+| `PB_TOKEN` | unset | PocketBase superuser impersonate token. Use this or `PB_EMAIL`/`PB_PASSWORD`. |
+| `PB_EMAIL` | unset | Superuser email for password login; must be paired with `PB_PASSWORD`. |
+| `PB_PASSWORD` | unset | Superuser password for password login; must be paired with `PB_EMAIL`. |
+| `PB_MCP_MODE` | `readonly` | Default instance access mode: `readonly`, `write`, or `admin`. |
+| `PB_MCP_CONFIG` | unset | Path to JSON file with additional named instances. |
+| `PB_MCP_TOOLSETS` | `core,schema,records` | Comma-separated toolsets to enable; `all` enables every toolset. Core tools are always available. |
+| `PB_MCP_ALLOW_TOOLS` | unset | Global tool allowlist; comma-separated names or `*`/`?` patterns. |
+| `PB_MCP_DENY_TOOLS` | unset | Global tool denylist; deny rules take precedence over allow rules. |
+| `PB_MCP_ALLOW_REMOTE_WRITES` | `false` | Must be `true` to enable `write` or `admin` mode for a non-loopback PocketBase URL. |
+| `PB_MCP_DISPOSABLE` | `false` | Marks the default instance disposable for fake-record seeding and mutating rule tests. |
+| `PB_MCP_DATA_DIR` | unset | Local root for import/export files, file tools, backups, migrations, and hooks. Required by tools that access local files. |
+| `PB_MCP_STATE_DIR` | `~/.local/state/pocketbase-mcp` | Persistent directory for confirmation state and the mutation audit log. Keep it private and stable. |
+| `PB_MCP_CONFIRMATION_SECRET` | unset | Stable secret of at least 32 characters for signed destructive-operation confirmations. |
+| `PB_MCP_TRANSPORT` | `stdio` | Server transport: `stdio` or `http`. |
+| `PB_MCP_HTTP_HOST` | `127.0.0.1` | HTTP bind host; only `localhost`, `127.0.0.1`, or `::1` are accepted. |
+| `PB_MCP_HTTP_PORT` | `8080` | HTTP port, from 1 through 65535. |
+| `PB_MCP_HTTP_TOKEN` | unset | Required bearer token when using HTTP transport. |
 
-The core toolset is always enabled. Credentials are not returned by tools or
-logged. Grant only the access required, and do not point a future `admin` mode
-at production.
+### Toolsets and access modes
+
+A tool must be in an enabled toolset and allowed by the global and per-instance
+tool policies. The `core` toolset is always enabled. Tool availability also
+depends on the selected instance's access mode.
+
+| Toolset | Provides |
+| --- | --- |
+| `core` | Health checks, instance listing, and backend overview. Always enabled. |
+| `schema` | Collection inspection, schema changes, indexes, views, and schema import/export. |
+| `records` | Record queries, CRUD, batch/bulk operations, import/export, and seeding. |
+| `auth` | Auth methods, user lifecycle, OTP, OAuth2 provider listing, and external auth. |
+| `rules` | Collection rule inspection, updates, auditing, and tests. |
+| `files` | Record file upload, URL generation, download, and removal. |
+| `admin` | Settings, logs, cron jobs, and backups. |
+| `sql` | Raw SQL query tool; enabled separately from `admin`. |
+| `dev` | Type generation, migration and hook scaffolding/discovery, SDK snippets, realtime watch, and documentation search. |
+
+| Mode | PocketBase access |
+| --- | --- |
+| `readonly` | Read-only PocketBase operations. Some tools can still write local output files under `PB_MCP_DATA_DIR`. |
+| `write` | Permits only operations explicitly supported in write mode. Admin-only operations and protected system collections remain blocked. |
+| `admin` | Permits admin-only operations, including schema changes and supported superuser/system-collection operations. |
+
+Toolsets do not grant permissions by themselves: for example, enabling `schema`
+does not permit schema changes unless the selected instance is in `admin` mode.
+Remote instances default to `readonly`; setting
+`PB_MCP_ALLOW_REMOTE_WRITES=true` is an explicit opt-in to remote writes.
+
+Credentials are not returned by tools or logged. Grant only the access
+required, and avoid using `admin` mode against production unless its broad
+permissions are specifically needed.
 
 ### Individual tool policies
 
@@ -217,6 +282,44 @@ using this tool.
 and base collections. It supports primitive fields and relations, is limited
 to 1,000 records, and requires a dry-run or confirmation preview.
 
+### Import and export file formats
+
+`pb_records_import` is create-only. JSON input must be an array of record
+objects:
+
+```json
+[
+  { "title": "First post", "published": true },
+  { "title": "Second post", "published": false }
+]
+```
+
+CSV input uses the first row as field names:
+
+```csv
+title,published
+First post,true
+Second post,false
+```
+
+The format can be supplied explicitly or inferred from the file extension.
+Import and export files are limited to 10 MB and must resolve inside
+`PB_MCP_DATA_DIR`. Imports use PocketBase's transactional batch API, so batch
+support must be enabled and the file must fit `batch.maxRequests`. Exports are
+limited to 10,000 matching records, redact secret-like fields, and do not
+overwrite an existing output file.
+
+### Confirmation flow
+
+For a confirmation-gated operation, first call the tool to receive a preview
+and `confirm_token`. Review the preview, then call that same tool again with
+the token and the same operation arguments within five minutes. Tokens are
+bound to the instance, operation arguments, and preview, and can be consumed
+only once. The confirmation secret is required to issue and validate signed
+tokens; keep `PB_MCP_STATE_DIR` stable across restarts so consumed tokens remain
+consumed. A token is not human approval: an MCP client or user must separately
+review and authorize sensitive actions.
+
 ## Schema tools (M3)
 
 Schema mutation tools require `PB_MCP_MODE=admin` and the `schema` toolset:
@@ -240,16 +343,22 @@ destructive schema operations and can be explicitly disabled with
 
 Enable the `auth`, `rules`, and `files` toolsets to expose:
 
-- Auth: `pb_auth_methods`, `pb_user_create`, `pb_user_update`, email request
-  actions, `pb_oauth2_providers_list`, confirmation actions, OTP request/authentication, auth refresh,
-  external-auth list/unlink, and confirmation-gated impersonation
+- Auth: `pb_auth_methods`, `pb_oauth2_providers_list`, `pb_user_create`,
+  `pb_user_update`, `pb_user_request_verification`,
+  `pb_user_confirm_verification`, `pb_user_request_password_reset`,
+  `pb_user_confirm_password_reset`, `pb_user_request_email_change`,
+  `pb_user_confirm_email_change`, `pb_user_request_otp`, `pb_user_auth_otp`,
+  `pb_auth_refresh`, `pb_external_auths_list`, `pb_external_auth_unlink`, and
+  `pb_user_impersonate`
 - Rules: `pb_rules_get`, `pb_rules_set`, `pb_rules_audit`, `pb_rules_test`
 - Files: `pb_file_upload`, `pb_file_url`, `pb_file_download`, `pb_file_remove`
 
 Auth user writes allow write/admin mode except `_superusers`, which require
-admin mode. Impersonation and external-auth unlink are admin/destructive flows
-with one-time confirmation. `pb_user_impersonate` is the only M4 tool that
-returns a token; its token is short-lived and must not be logged or forwarded.
+admin mode. Verification, password-reset, email-change, OTP authentication,
+impersonation, and external-auth unlink actions require confirmation.
+`pb_user_impersonate` is the only M4 tool that returns an auth token; it is
+short-lived and must not be logged or forwarded. OTP authentication and refresh
+do not return auth tokens.
 
 File paths are restricted to resolved paths inside `PB_MCP_DATA_DIR`. Symlinks
 and traversal outside that directory are rejected. Downloads use exclusive
