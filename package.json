@@ -1,6 +1,6 @@
 {
   "name": "pocketbase-admin-mcp",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "Production-oriented MCP server for inspecting and operating PocketBase",
   "license": "MIT",
   "repository": {
