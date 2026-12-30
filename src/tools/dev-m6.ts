@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { constants } from "node:fs";
 import { open, readFile, realpath } from "node:fs/promises";
 import * as z from "zod/v4";
+import { EventSource } from "eventsource";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
@@ -140,6 +141,7 @@ export function registerDevTools(
   clients: Map<string, PocketBaseClient>,
 ): void {
   if (!config.toolsets.includes("dev")) return;
+  Reflect.set(globalThis, "EventSource", EventSource);
 
   server.registerTool(
     "pb_types_generate",
@@ -379,6 +381,58 @@ export function registerDevTools(
         );
         return toolResult("Hook scaffold created", { path: resolved });
       } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "pb_realtime_watch",
+    {
+      description: "Watch one PocketBase collection or record for up to 60 seconds, then unsubscribe automatically.",
+      inputSchema: z.object({
+        instance: instanceInput,
+        collection: z.string().min(1).max(255),
+        recordId: z.string().min(1).max(255).optional(),
+        durationSeconds: z.number().int().min(1).max(60).default(5),
+        maxEvents: z.number().int().min(1).max(200).default(50),
+      }),
+      outputSchema: toolOutputSchema,
+      annotations: readAnnotations,
+    },
+    async ({ instance, collection, recordId, durationSeconds, maxEvents }) => {
+      let unsubscribe: (() => Promise<void>) | undefined;
+      try {
+        const { name, client } = instanceClient(clients, instance);
+        if (collection === "_superusers" || collection.startsWith("_")) {
+          throw new Error("Realtime watches cannot target system collections.");
+        }
+        await client.read(() => client.pb.collections.getOne(collection));
+        const events: unknown[] = [];
+        let resolveWatch: (() => void) | undefined;
+        const completed = new Promise<void>((resolve) => {
+          resolveWatch = resolve;
+        });
+        const topic = recordId ?? "*";
+        unsubscribe = await client.pb.collection(collection).subscribe(topic, (event) => {
+          events.push(event);
+          if (events.length >= maxEvents) resolveWatch?.();
+        });
+        const timeout = setTimeout(() => resolveWatch?.(), durationSeconds * 1000);
+        await completed;
+        clearTimeout(timeout);
+        await unsubscribe();
+        unsubscribe = undefined;
+        return toolResult(`Realtime watch completed (instance "${name}")`, {
+          collection,
+          topic,
+          durationSeconds,
+          eventCount: events.length,
+          maxEvents,
+          events,
+        });
+      } catch (error) {
+        if (unsubscribe) await unsubscribe().catch(() => undefined);
         return toolError(errorMessage(error));
       }
     },

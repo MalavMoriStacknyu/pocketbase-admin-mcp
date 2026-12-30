@@ -1560,6 +1560,7 @@ describe("PocketBase MCP stdio integration", () => {
       "pb_migration_create",
       "pb_hook_scaffold",
       "pb_client_snippet",
+      "pb_realtime_watch",
       "pb_docs_search",
     ]));
 
@@ -1595,6 +1596,28 @@ describe("PocketBase MCP stdio integration", () => {
     });
     expect(snippet.isError).not.toBe(true);
     expect(JSON.stringify(snippet.structuredContent)).toContain("PocketBase");
+
+    const realtimeWatch = m6Client.callTool({
+      name: "pb_realtime_watch",
+      arguments: {
+        collection: "mcp_test_posts",
+        durationSeconds: 2,
+        maxEvents: 10,
+      },
+    });
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 300));
+    const seedClient = new PocketBase(baseUrl);
+    await seedClient.collection("_superusers").authWithPassword(adminEmail, adminPassword);
+    await seedClient.collection("mcp_test_posts").create({ title: "Realtime MCP event" });
+    const realtimeResult = await realtimeWatch;
+    expect(realtimeResult.isError).not.toBe(true);
+    expect(realtimeResult.structuredContent).toMatchObject({
+      data: {
+        collection: "mcp_test_posts",
+        topic: "*",
+        eventCount: expect.any(Number),
+      },
+    });
 
     const httpPort = await new Promise<number>((resolvePort, rejectPort) => {
       const probe = createServer();
