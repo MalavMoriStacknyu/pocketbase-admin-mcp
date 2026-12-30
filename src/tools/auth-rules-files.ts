@@ -155,6 +155,26 @@ export function registerAuthRulesFileTools(
 ): void {
   if (config.toolsets.includes("auth")) {
     server.registerTool(
+      "pb_oauth2_providers_list",
+      {
+        description: "List configurable PocketBase OAuth2 providers and their enabled state.",
+        inputSchema: z.object({ instance: instanceInput }),
+        outputSchema: toolOutputSchema,
+        annotations: readAnnotations,
+      },
+      async ({ instance }) => {
+        try {
+          const { name, client } = instanceClient(clients, instance, "read");
+          const providers = await client.read(() =>
+            client.pb.collections.getAllOAuth2Providers());
+          return toolResult(`OAuth2 providers (instance "${name}")`, providers);
+        } catch (error) {
+          return toolError(errorMessage(error));
+        }
+      },
+    );
+
+    server.registerTool(
       "pb_auth_methods",
       {
         description: "List enabled authentication methods for an auth collection.",

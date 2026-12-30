@@ -17,6 +17,7 @@
 - Destructive M3 operations use the same durable HMAC confirmation mechanism as M2 and default to an automatic PocketBase backup. Field removal, collection truncation/deletion, index removal, and `deleteMissing` schema imports expose preview counts before execution.
 - M4 auth tools require the auth toolset and respect instance write/admin modes. `_superusers` management and impersonation remain admin-only; impersonation is confirmation-gated and returns a short-lived token from the one tool explicitly allowed to do so.
 - M4 auth lifecycle tools cover verification/reset/email-change confirmations, OTP request/authentication, and auth refresh. Verification, reset, email-change, and OTP authentication are confirmation-gated. OTP and auth results never return OTP passwords or auth tokens.
+- OAuth2 provider discovery is read-only; provider configuration and Apple client-secret generation are not exposed.
 - M4 rules tools use live collection definitions. `null` and `""` remain distinct: null is superusers-only and an empty string is public. Rules test uses real requests and reports allow/deny status explicitly.
 - M4 file tools use `PB_MCP_DATA_DIR` as their allowed root, resolving source/destination symlinks and rejecting traversal. File removal is confirmation-gated; protected URLs obtain a temporary PocketBase file token internally.
 - M5 admin tools require admin mode. The raw SQL tool is registered only when the separate `sql` toolset is enabled and every SQL call requires confirmation of the full query.

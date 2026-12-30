@@ -241,7 +241,7 @@ destructive schema operations and can be explicitly disabled with
 Enable the `auth`, `rules`, and `files` toolsets to expose:
 
 - Auth: `pb_auth_methods`, `pb_user_create`, `pb_user_update`, email request
-  actions, confirmation actions, OTP request/authentication, auth refresh,
+  actions, `pb_oauth2_providers_list`, confirmation actions, OTP request/authentication, auth refresh,
   external-auth list/unlink, and confirmation-gated impersonation
 - Rules: `pb_rules_get`, `pb_rules_set`, `pb_rules_audit`, `pb_rules_test`
 - Files: `pb_file_upload`, `pb_file_url`, `pb_file_download`, `pb_file_remove`

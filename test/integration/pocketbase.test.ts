@@ -1177,6 +1177,7 @@ describe("PocketBase MCP stdio integration", () => {
 
     const { tools } = await m4Client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
+      "pb_oauth2_providers_list",
       "pb_auth_methods",
       "pb_user_create",
       "pb_user_update",
@@ -1207,6 +1208,12 @@ describe("PocketBase MCP stdio integration", () => {
       arguments: { collection: authCollection.name },
     });
     expect(authMethods.isError).not.toBe(true);
+
+    const oauthProviders = await m4Client.callTool({
+      name: "pb_oauth2_providers_list",
+      arguments: {},
+    });
+    expect(oauthProviders.isError).not.toBe(true);
 
     const authRefresh = await m4Client.callTool({
       name: "pb_auth_refresh",
