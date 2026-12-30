@@ -267,6 +267,39 @@ describe("PocketBase MCP stdio integration", () => {
       toolsets: ["core", "schema", "records"],
       version: null,
     });
+
+    await writeFile(join(tempDirectory, "policy.json"), JSON.stringify({
+      instances: {
+        staging: {
+          url: baseUrl,
+          mode: "readonly",
+          denyTools: ["pb_health"],
+        },
+      },
+    }));
+    const stdioEnv = Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+    stdioEnv.PB_URL = baseUrl;
+    stdioEnv.PB_EMAIL = adminEmail;
+    stdioEnv.PB_PASSWORD = adminPassword;
+    stdioEnv.PB_MCP_MODE = "readonly";
+    stdioEnv.PB_MCP_TOOLSETS = "core,schema,records";
+    stdioEnv.PB_MCP_CONFIG = join(tempDirectory, "policy.json");
+
+    const policyClient = new Client({ name: "pocketbase-mcp-policy-integration", version: "1.0.0" });
+    await policyClient.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("dist/index.js")],
+      env: stdioEnv,
+    }));
+    const deniedInstance = await policyClient.callTool({
+      name: "pb_health",
+      arguments: { instance: "staging" },
+    });
+    expect(deniedInstance.isError).toBe(true);
+    expect(JSON.stringify(deniedInstance)).toContain("blocked for instance");
+    await policyClient.close();
   });
 
   it("reads schema and records with bound filters, redaction, and count metadata", async () => {
@@ -1669,6 +1702,7 @@ describe("PocketBase MCP stdio integration", () => {
     env.PB_MCP_HTTP_HOST = "127.0.0.1";
     env.PB_MCP_HTTP_PORT = String(httpPort);
     env.PB_MCP_HTTP_TOKEN = "m6-http-bearer-secret";
+    env.PB_MCP_DENY_TOOLS = "pb_health";
 
     httpProcess = spawn(process.execPath, [resolve("dist/index.js")], {
       env,
@@ -1708,7 +1742,11 @@ describe("PocketBase MCP stdio integration", () => {
     });
     await httpClient.connect(transport);
     const httpTools = await httpClient.listTools();
-    expect(httpTools.tools.map((tool) => tool.name)).toContain("pb_health");
+    expect(httpTools.tools.map((tool) => tool.name)).not.toContain("pb_health");
+    await expect(httpClient.callTool({
+      name: "pb_health",
+      arguments: {},
+    })).rejects.toThrow("Tool pb_health disabled");
     await httpClient.close();
   });
 });
