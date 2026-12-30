@@ -1,10 +1,15 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { open, readFile, realpath } from "node:fs/promises";
+import { isAbsolute, resolve } from "node:path";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { PocketBaseClient } from "../pb/client.js";
-import { toolOutputSchema, toolResult } from "../util/output.js";
+import { redactSecrets, toolOutputSchema, toolResult } from "../util/output.js";
+import { isWithin, prepareWritePath } from "../util/paths.js";
 
 const writeAnnotations = {
   readOnlyHint: false,
@@ -254,16 +259,280 @@ async function requireEnabledBatch(
   return maxRequests;
 }
 
+export function parseCsvRows(source: string): Record<string, unknown>[] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (character === "\"") {
+      if (quoted && source[index + 1] === "\"") {
+        field += "\"";
+        index += 1;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (character === "," && !quoted) {
+      row.push(field);
+      field = "";
+    } else if ((character === "\n" || character === "\r") && !quoted) {
+      if (character === "\r" && source[index + 1] === "\n") index += 1;
+      row.push(field);
+      field = "";
+      if (row.some((value) => value.length > 0)) rows.push(row);
+      row = [];
+    } else {
+      field += character;
+    }
+  }
+  if (quoted) throw new Error("Invalid CSV: unterminated quoted field.");
+  row.push(field);
+  if (row.some((value) => value.length > 0)) rows.push(row);
+  if (rows.length < 2) throw new Error("CSV import requires a header row and at least one record.");
+
+  const headers = rows[0].map((value) => value.trim());
+  if (headers.some((value) => value.length === 0) ||
+      new Set(headers).size !== headers.length) {
+    throw new Error("CSV headers must be non-empty and unique.");
+  }
+
+  return rows.slice(1).map((values) => {
+    const result: Record<string, unknown> = {};
+    headers.forEach((header, index) => {
+      const value = values[index] ?? "";
+      if (value === "") {
+        result[header] = "";
+      } else if (/^(true|false|null|-?\d+(?:\.\d+)?|\{.*\}|\[.*\])$/i.test(value)) {
+        try {
+          result[header] = JSON.parse(value);
+        } catch {
+          result[header] = value;
+        }
+      } else {
+        result[header] = value;
+      }
+    });
+    return result;
+  });
+}
+
+function csvValue(value: unknown): string {
+  let text: string;
+  if (typeof value === "string") text = value;
+  else if (value === null || value === undefined) text = "";
+  else text = JSON.stringify(value);
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll("\"", "\"\"")}"` : text;
+}
+
+export function serializeCsvRows(records: Record<string, unknown>[]): string {
+  if (records.length === 0) return "";
+  const headers = [...new Set(records.flatMap((record) => Object.keys(record)))];
+  return [
+    headers.map(csvValue).join(","),
+    ...records.map((record) =>
+      headers.map((header) => csvValue(record[header])).join(",")),
+  ].join("\r\n");
+}
+
+async function dataRoot(config: AppConfig): Promise<string> {
+  if (!config.dataDir) throw new Error("PB_MCP_DATA_DIR is required for record import/export.");
+  return realpath(config.dataDir);
+}
+
+async function readImportFile(config: AppConfig, path: string): Promise<{ resolved: string; source: string }> {
+  const root = await dataRoot(config);
+  const resolved = await realpath(isAbsolute(path) ? path : resolve(root, path));
+  if (!isWithin(root, resolved)) {
+    throw new Error("Import path must resolve inside PB_MCP_DATA_DIR.");
+  }
+  return { resolved, source: await readFile(resolved, "utf8") };
+}
+
 export function registerRecordWriteTools(
   server: McpServer,
   config: AppConfig,
   clients: Map<string, PocketBaseClient>,
 ): void {
   if (!config.toolsets.includes("records")) return;
+
+  const commonInput = { instance: z.string().min(1).max(63).optional() };
+
+  server.registerTool(
+    "pb_records_export",
+    {
+      description: "Export up to 10,000 matching records to a JSON or CSV file inside PB_MCP_DATA_DIR.",
+      inputSchema: z.object({
+        ...commonInput,
+        collection: collectionInput,
+        format: z.enum(["json", "csv"]).default("json"),
+        outputPath: z.string().min(1).max(4096),
+        filter: z.string().min(1).max(20_000).optional(),
+        filterParams: z.record(z.string(), z.unknown()).optional(),
+        sort: z.string().max(2048).optional(),
+        expand: z.string().max(4096).optional(),
+        fields: z.string().max(4096).optional(),
+      }).refine(
+        ({ filter, filterParams }) => filterParams === undefined || filter !== undefined,
+        { message: "filterParams require a filter expression.", path: ["filterParams"] },
+      ),
+      outputSchema: toolOutputSchema,
+      annotations: writeAnnotations,
+    },
+    async ({ instance, collection, format, outputPath, filter, filterParams, sort, expand, fields }) => {
+      try {
+        const { name, client } = instanceClient(clients, instance);
+        const resolved = await client.read(() =>
+          client.pb.collections.getOne(collection));
+        const compiledFilter = filter
+          ? client.pb.filter(filter, filterParams)
+          : undefined;
+        const records: Record<string, unknown>[] = [];
+        const firstPage = await client.pb.collection(resolved.name).getList(1, 200, {
+          ...(compiledFilter ? { filter: compiledFilter } : {}),
+          ...(sort ? { sort } : {}),
+          ...(expand ? { expand } : {}),
+          ...(fields ? { fields } : {}),
+          skipTotal: false,
+        });
+        if (firstPage.totalItems > 10_000) {
+          throw new Error("Export exceeds 10,000 records; narrow the filter.");
+        }
+        records.push(...firstPage.items as unknown as Record<string, unknown>[]);
+        for (let page = 2; page <= firstPage.totalPages; page += 1) {
+          const result = await client.pb.collection(resolved.name).getList(page, 200, {
+            ...(compiledFilter ? { filter: compiledFilter } : {}),
+            ...(sort ? { sort } : {}),
+            ...(expand ? { expand } : {}),
+            ...(fields ? { fields } : {}),
+            skipTotal: false,
+          });
+          records.push(...result.items as unknown as Record<string, unknown>[]);
+        }
+
+        const safeRecords = redactSecrets(records) as Record<string, unknown>[];
+        const source = format === "csv"
+          ? serializeCsvRows(safeRecords)
+          : JSON.stringify(safeRecords, null, 2);
+        const root = await dataRoot(config);
+        const destination = await prepareWritePath(
+          root,
+          outputPath,
+          "Export path must resolve inside PB_MCP_DATA_DIR.",
+        );
+        const handle = await open(
+          destination,
+          constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+          0o600,
+        );
+        try {
+          await handle.writeFile(source);
+        } finally {
+          await handle.close();
+        }
+        await appendAudit(config.stateDir, {
+          instance: name,
+          tool: "pb_records_export",
+          arguments: { collection: resolved.name, format, outputPath, filter: compiledFilter, fields, expand },
+          outcome: "success",
+        });
+        return toolResult(`Exported PocketBase records (instance "${name}")`, {
+          path: destination,
+          collection: resolved.name,
+          format,
+          recordCount: records.length,
+          secretFieldsRedacted: true,
+        });
+      } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
+
   const canWrite = Object.values(config.instances).some((instance) => instance.mode !== "readonly");
   if (!canWrite) return;
 
-  const commonInput = { instance: z.string().min(1).max(63).optional() };
+  server.registerTool(
+    "pb_records_import",
+    {
+      description: "Preview and transactionally import create-only records from a JSON or CSV file inside PB_MCP_DATA_DIR.",
+      inputSchema: z.object({
+        ...commonInput,
+        collection: collectionInput,
+        sourcePath: z.string().min(1).max(4096),
+        format: z.enum(["json", "csv"]).optional(),
+        dry_run: z.boolean().default(false),
+        confirm_token: z.string().min(1).max(4096).optional(),
+      }),
+      outputSchema: toolOutputSchema,
+      annotations: destructiveAnnotations,
+    },
+    async ({ instance, collection, sourcePath, format, dry_run, confirm_token }) => {
+      try {
+        const { name, client } = instanceClient(clients, instance);
+        const resolved = await writableCollection(client, collection);
+        const file = await readImportFile(config, sourcePath);
+        const inferredFormat = format ?? (file.resolved.toLowerCase().endsWith(".csv") ? "csv" : "json");
+        let rows: Record<string, unknown>[];
+        if (inferredFormat === "csv") {
+          rows = parseCsvRows(file.source);
+        } else {
+          const parsed: unknown = JSON.parse(file.source);
+          if (!Array.isArray(parsed) ||
+              !parsed.every((row) => row && typeof row === "object" && !Array.isArray(row))) {
+            throw new Error("JSON import must contain an array of record objects.");
+          }
+          rows = parsed as Record<string, unknown>[];
+        }
+        if (rows.length === 0) throw new Error("Import file contains no records.");
+        if (rows.length > 10_000) throw new Error("Import exceeds 10,000 records; split the file.");
+        await requireEnabledBatch(client, rows.length);
+
+        const sourceHash = createHash("sha256").update(file.source).digest("hex");
+        const preview = { collection: resolved.name, sourcePath: file.resolved, format: inferredFormat, recordCount: rows.length };
+        const args = { collection: resolved.name, sourceHash, format: inferredFormat, recordCount: rows.length };
+        if (dry_run) {
+          return toolResult("Record import dry run", { action: "import", preview, wouldMutate: true });
+        }
+        if (!confirm_token) {
+          return toolResult("Record import preview; call again with the returned confirm_token within 5 minutes.", {
+            action: "preview",
+            ...preview,
+            confirm_token: createConfirmation(
+              config.confirmationSecret,
+              name,
+              "pb_records_import",
+              args,
+              preview,
+            ),
+          });
+        }
+        await consumeConfirmation(
+          config.stateDir,
+          config.confirmationSecret,
+          confirm_token,
+          name,
+          "pb_records_import",
+          args,
+          preview,
+        );
+        return auditedWrite(
+          config,
+          client,
+          name,
+          "pb_records_import",
+          args,
+          async () => {
+            const batch = client.pb.createBatch();
+            for (const row of rows) batch.collection(resolved.name).create(row);
+            return batch.send();
+          },
+        );
+      } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
 
   server.registerTool(
     "pb_record_create",

@@ -175,7 +175,10 @@ as untrusted data, and are bounded to about 50,000 characters.
 
 Set `PB_MCP_MODE=write` to enable `pb_record_create`, `pb_record_update`,
 `pb_record_delete`, `pb_records_bulk_update`, `pb_records_bulk_delete`, and
-`pb_records_batch` for configured instances in write or admin mode. The handlers
+`pb_records_batch` for configured instances in write or admin mode.
+`pb_records_import` creates records only and requires preview confirmation.
+`pb_records_export` is read-only and writes redacted JSON or CSV into
+`PB_MCP_DATA_DIR`. The handlers
 enforce each selected instance's mode; writes to `_`
 system collections require admin mode. Readonly instances do not permit writes.
 

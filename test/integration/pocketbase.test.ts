@@ -255,6 +255,7 @@ describe("PocketBase MCP stdio integration", () => {
       "pb_record_get",
       "pb_record_first",
       "pb_records_count",
+      "pb_records_export",
     ]);
 
     const result = await client.callTool({ name: "pb_health", arguments: {} });
@@ -453,6 +454,7 @@ describe("PocketBase MCP stdio integration", () => {
     env.PB_PASSWORD = adminPassword;
     env.PB_MCP_MODE = "write";
     env.PB_MCP_TOOLSETS = "core,schema,records,auth,rules";
+    env.PB_MCP_DATA_DIR = dataDirectory;
     env.PB_MCP_STATE_DIR = join(tempDirectory, "write-state");
     env.PB_MCP_CONFIRMATION_SECRET = "integration-confirmation-secret-123456";
 
@@ -468,6 +470,8 @@ describe("PocketBase MCP stdio integration", () => {
     expect(tools.map((tool) => tool.name)).toContain("pb_records_batch");
     expect(tools.map((tool) => tool.name)).toContain("pb_records_bulk_update");
     expect(tools.map((tool) => tool.name)).toContain("pb_records_bulk_delete");
+    expect(tools.map((tool) => tool.name)).toContain("pb_records_export");
+    expect(tools.map((tool) => tool.name)).toContain("pb_records_import");
 
     const created = await writeClient.callTool({
       name: "pb_record_create",
@@ -487,6 +491,18 @@ describe("PocketBase MCP stdio integration", () => {
       },
     });
     expect(updated.isError).not.toBe(true);
+
+    const exportResult = await writeClient.callTool({
+      name: "pb_records_export",
+      arguments: {
+        collection: "mcp_test_posts",
+        format: "json",
+        outputPath: "records-export.json",
+        filter: "title = {:title}",
+        filterParams: { title: "M2 updated directly" },
+      },
+    });
+    expect(exportResult.isError).not.toBe(true);
 
     const blockedSystemWrite = await writeClient.callTool({
       name: "pb_record_create",
@@ -527,6 +543,32 @@ describe("PocketBase MCP stdio integration", () => {
     await seedClient.settings.update({
       batch: { ...batchSettings, enabled: true, maxRequests: 10 },
     });
+    await writeFile(join(dataDirectory, "records-import.json"), JSON.stringify([
+      { title: "Imported by MCP", secretToken: "import-secret" },
+    ]));
+    const importPreview = await writeClient.callTool({
+      name: "pb_records_import",
+      arguments: {
+        collection: "mcp_test_posts",
+        sourcePath: "records-import.json",
+        format: "json",
+      },
+    });
+    expect(importPreview.isError).not.toBe(true);
+    const importToken = (importPreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    const importExecuted = await writeClient.callTool({
+      name: "pb_records_import",
+      arguments: {
+        collection: "mcp_test_posts",
+        sourcePath: "records-import.json",
+        format: "json",
+        confirm_token: importToken,
+      },
+    });
+    expect(importExecuted.isError).not.toBe(true);
+
     const batch = await writeClient.callTool({
       name: "pb_records_batch",
       arguments: {
