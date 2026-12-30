@@ -206,6 +206,28 @@ export function registerDevTools(
   );
 
   server.registerTool(
+    "pb_hooks_list",
+    {
+      description: "List JS hook files inside PB_MCP_DATA_DIR/pb_hooks.",
+      inputSchema: z.object({}),
+      outputSchema: toolOutputSchema,
+      annotations: readAnnotations,
+    },
+    async () => {
+      try {
+        const files = await listLocalDevFiles(config, "pb_hooks");
+        return toolResult("Local PocketBase hook files", {
+          directory: "pb_hooks",
+          count: files.length,
+          files,
+        });
+      } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
+
+  server.registerTool(
     "pb_types_generate",
     {
       description: "Generate a TypeScript interface file from live PocketBase collections.",

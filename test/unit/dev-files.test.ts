@@ -35,6 +35,8 @@ describe("local dev file discovery", () => {
     const root = await realpath(directory);
     await mkdir(join(root, "pb_migrations"));
     writeFileSync(join(root, "pb_migrations", "100_create_posts.js"), "migrate(() => {});");
+    await mkdir(join(root, "pb_hooks"));
+    writeFileSync(join(root, "pb_hooks", "on_create.pb.js"), 'onRecordCreate((e) => e.next());');
 
     expect(await listLocalDevFiles(config(root), "pb_migrations"))
       .toEqual([expect.objectContaining({
@@ -42,6 +44,7 @@ describe("local dev file discovery", () => {
         size: expect.any(Number),
         modifiedAt: expect.any(String),
       })]);
-    expect(await listLocalDevFiles(config(root), "pb_hooks")).toEqual([]);
+    expect(await listLocalDevFiles(config(root), "pb_hooks"))
+      .toEqual([expect.objectContaining({ name: "on_create.pb.js" })]);
   });
 });
