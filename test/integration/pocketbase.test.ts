@@ -1295,12 +1295,24 @@ describe("PocketBase MCP stdio integration", () => {
       name: "pb_rules_set",
       arguments: {
         collection: authCollection.name,
-        rules: { listRule: "id != ''" },
+        rules: { createRule: "@request.auth.id != ''" },
         dry_run: false,
       },
     });
     expect(publicRulesPreview.isError).not.toBe(true);
     expect(JSON.stringify(publicRulesPreview)).toContain("confirm_token");
+    const publicRulesToken = (publicRulesPreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    const publicRulesExecuted = await m4Client.callTool({
+      name: "pb_rules_set",
+      arguments: {
+        collection: authCollection.name,
+        rules: { createRule: "@request.auth.id != ''" },
+        confirm_token: publicRulesToken,
+      },
+    });
+    expect(publicRulesExecuted.isError).not.toBe(true);
 
     const blockedMutationTest = await m4Client.callTool({
       name: "pb_rules_test",
