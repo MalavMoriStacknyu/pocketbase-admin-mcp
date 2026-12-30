@@ -455,6 +455,7 @@ describe("PocketBase MCP stdio integration", () => {
     env.PB_MCP_MODE = "write";
     env.PB_MCP_TOOLSETS = "core,schema,records,auth,rules";
     env.PB_MCP_DATA_DIR = dataDirectory;
+    env.PB_MCP_DISPOSABLE = "true";
     env.PB_MCP_STATE_DIR = join(tempDirectory, "write-state");
     env.PB_MCP_CONFIRMATION_SECRET = "integration-confirmation-secret-123456";
 
@@ -472,6 +473,7 @@ describe("PocketBase MCP stdio integration", () => {
     expect(tools.map((tool) => tool.name)).toContain("pb_records_bulk_delete");
     expect(tools.map((tool) => tool.name)).toContain("pb_records_export");
     expect(tools.map((tool) => tool.name)).toContain("pb_records_import");
+    expect(tools.map((tool) => tool.name)).toContain("pb_records_seed");
 
     const created = await writeClient.callTool({
       name: "pb_record_create",
@@ -543,6 +545,27 @@ describe("PocketBase MCP stdio integration", () => {
     await seedClient.settings.update({
       batch: { ...batchSettings, enabled: true, maxRequests: 10 },
     });
+    const seedPreview = await writeClient.callTool({
+      name: "pb_records_seed",
+      arguments: {
+        collection: "mcp_test_posts",
+        count: 3,
+      },
+    });
+    expect(seedPreview.isError).not.toBe(true);
+    const seedToken = (seedPreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    const seedExecuted = await writeClient.callTool({
+      name: "pb_records_seed",
+      arguments: {
+        collection: "mcp_test_posts",
+        count: 3,
+        confirm_token: seedToken,
+      },
+    });
+    expect(seedExecuted.isError).not.toBe(true);
+
     await writeFile(join(dataDirectory, "records-import.json"), JSON.stringify([
       { title: "Imported by MCP", secretToken: "import-secret" },
     ]));

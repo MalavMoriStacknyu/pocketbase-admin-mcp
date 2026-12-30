@@ -210,6 +210,10 @@ to preserve atomicity; delete batches contain only deletes so their cascade
 preview remains accurate. Enable batch support in PocketBase settings before
 using this tool.
 
+`pb_records_seed` creates fake records only in explicitly disposable instances
+and base collections. It supports primitive fields and relations, is limited
+to 1,000 records, and requires a dry-run or confirmation preview.
+
 ## Schema tools (M3)
 
 Schema mutation tools require `PB_MCP_MODE=admin` and the `schema` toolset:

@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { open, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
@@ -257,6 +257,40 @@ async function requireEnabledBatch(
     );
   }
   return maxRequests;
+}
+
+export function generateSeedValue(
+  field: Record<string, unknown>,
+  index: number,
+): unknown {
+  const suffix = `${index}-${randomBytes(4).toString("hex")}`;
+  switch (field.type) {
+    case "text":
+    case "editor":
+      return `seed ${suffix}`;
+    case "email":
+      return `seed-${suffix}@example.invalid`;
+    case "url":
+      return `https://example.invalid/${suffix}`;
+    case "number":
+      return index + 1;
+    case "bool":
+      return index % 2 === 0;
+    case "json":
+      return { seed: suffix };
+    case "date":
+      return new Date(Date.now() + index * 60_000).toISOString();
+    case "select": {
+      const values = field.values;
+      return Array.isArray(values) && values.length > 0
+        ? (Number(field.maxSelect) > 1
+            ? [values[index % values.length]]
+            : values[index % values.length])
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
 }
 
 export function parseCsvRows(source: string): Record<string, unknown>[] {
@@ -521,6 +555,127 @@ export function registerRecordWriteTools(
           client,
           name,
           "pb_records_import",
+          args,
+          async () => {
+            const batch = client.pb.createBatch();
+            for (const row of rows) batch.collection(resolved.name).create(row);
+            return batch.send();
+          },
+        );
+      } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "pb_records_seed",
+    {
+      description: "Generate and transactionally seed fake records in an explicitly disposable base collection.",
+      inputSchema: z.object({
+        ...commonInput,
+        collection: collectionInput,
+        count: z.number().int().min(1).max(1000).default(10),
+        overrides: recordDataInput.optional(),
+        dry_run: z.boolean().default(false),
+        confirm_token: z.string().min(1).max(4096).optional(),
+      }),
+      outputSchema: toolOutputSchema,
+      annotations: destructiveAnnotations,
+    },
+    async ({ instance, collection, count, overrides, dry_run, confirm_token }) => {
+      try {
+        const { name, client } = instanceClient(clients, instance);
+        if (client.config.disposable !== true) {
+          throw new Error(
+            `Seeding requires disposable:true or PB_MCP_DISPOSABLE=true for instance "${name}".`,
+          );
+        }
+        const resolved = await writableCollection(client, collection);
+        if (resolved.type !== "base") {
+          throw new Error(`Seeding is limited to base collections; "${resolved.name}" is a ${resolved.type} collection.`);
+        }
+
+        const rows: Record<string, unknown>[] = [];
+        for (let index = 0; index < count; index += 1) {
+          const row: Record<string, unknown> = {};
+          for (const field of resolved.fields) {
+            if (field.hidden || field.system || field.name === "id" ||
+                field.type === "autodate" || field.type === "file") {
+              continue;
+            }
+            if (field.type === "relation") {
+              const target = await client.read(() =>
+                client.pb.collections.getOne(field.collectionId));
+              const targetRecords = await client.read(() =>
+                client.pb.collection(target.name).getList(1, 200, { fields: "id" }));
+              if (targetRecords.items.length === 0) {
+                if (field.required) {
+                  throw new Error(
+                    `Required relation "${field.name}" has no records in collection "${target.name}".`,
+                  );
+                }
+                continue;
+              }
+              const targetId = targetRecords.items[index % targetRecords.items.length].id;
+              row[field.name] = Number(field.maxSelect) > 1 ? [targetId] : targetId;
+              continue;
+            }
+            const value = generateSeedValue(field as unknown as Record<string, unknown>, index);
+            if (value !== undefined) row[field.name] = value;
+            else if (field.required && field.type !== "file") {
+              throw new Error(`Unsupported required field type "${field.type}" for "${field.name}".`);
+            }
+          }
+          rows.push({ ...row, ...overrides });
+        }
+
+        await requireEnabledBatch(client, rows.length);
+        const preview = {
+          collection: resolved.name,
+          count: rows.length,
+          fields: rows[0] ? Object.keys(rows[0]) : [],
+          overrides: overrides ?? null,
+        };
+        const args = {
+          collection: resolved.name,
+          count,
+          overrides: overrides ?? null,
+        };
+        if (dry_run) {
+          return toolResult("Record seed dry run", {
+            action: "seed",
+            preview,
+            wouldMutate: true,
+          });
+        }
+        if (!confirm_token) {
+          return toolResult("Record seed preview; call again with confirm_token.", {
+            action: "preview",
+            ...preview,
+            confirm_token: createConfirmation(
+              config.confirmationSecret,
+              name,
+              "pb_records_seed",
+              args,
+              preview,
+            ),
+          });
+        }
+        await consumeConfirmation(
+          config.stateDir,
+          config.confirmationSecret,
+          confirm_token,
+          name,
+          "pb_records_seed",
+          args,
+          preview,
+        );
+        return auditedWrite(
+          config,
+          client,
+          name,
+          "pb_records_seed",
           args,
           async () => {
             const batch = client.pb.createBatch();
