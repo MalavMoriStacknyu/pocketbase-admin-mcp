@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Production-oriented MCP server for inspecting and operating PocketBase",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MalavMoriStacknyu/pocketbase-admin-mcp.git"
+  },
+  "homepage": "https://github.com/MalavMoriStacknyu/pocketbase-admin-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/MalavMoriStacknyu/pocketbase-admin-mcp/issues"
+  },
   "keywords": [
     "mcp",
     "pocketbase",
