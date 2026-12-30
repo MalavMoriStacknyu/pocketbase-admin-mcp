@@ -1217,6 +1217,50 @@ describe("PocketBase MCP stdio integration", () => {
       data: { credentialReturned: false },
     });
 
+    const verificationPreview = await m4Client.callTool({
+      name: "pb_user_confirm_verification",
+      arguments: {
+        collection: authCollection.name,
+        verificationToken: "invalid-verification-token",
+      },
+    });
+    expect(verificationPreview.isError).not.toBe(true);
+    expect(JSON.stringify(verificationPreview)).toContain("confirm_token");
+
+    const passwordResetPreview = await m4Client.callTool({
+      name: "pb_user_confirm_password_reset",
+      arguments: {
+        collection: authCollection.name,
+        passwordResetToken: "invalid-reset-token",
+        password: "new-password-123",
+        passwordConfirm: "new-password-123",
+      },
+    });
+    expect(passwordResetPreview.isError).not.toBe(true);
+    expect(JSON.stringify(passwordResetPreview)).toContain("confirm_token");
+
+    const emailChangePreview = await m4Client.callTool({
+      name: "pb_user_confirm_email_change",
+      arguments: {
+        collection: authCollection.name,
+        emailChangeToken: "invalid-email-change-token",
+        password: "password123",
+      },
+    });
+    expect(emailChangePreview.isError).not.toBe(true);
+    expect(JSON.stringify(emailChangePreview)).toContain("confirm_token");
+
+    const otpAuthPreview = await m4Client.callTool({
+      name: "pb_user_auth_otp",
+      arguments: {
+        collection: authCollection.name,
+        otpId: "invalid-otp-id",
+        password: "12345678",
+      },
+    });
+    expect(otpAuthPreview.isError).not.toBe(true);
+    expect(JSON.stringify(otpAuthPreview)).toContain("confirm_token");
+
     const rulesGet = await m4Client.callTool({
       name: "pb_rules_get",
       arguments: { collection: authCollection.name },
