@@ -6,6 +6,7 @@ import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
+import { newlyPublicRules } from "../util/rules.js";
 
 const adminAnnotations = {
   readOnlyHint: false,
@@ -42,7 +43,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function instanceClient(clients: Map<string, PocketBaseClient>, instance?: string) {
+async function instanceClient(clients: Map<string, PocketBaseClient>, instance?: string) {
   const name = instance ?? "default";
   const client = clients.get(name);
   if (!client) {
@@ -53,6 +54,8 @@ function instanceClient(clients: Map<string, PocketBaseClient>, instance?: strin
   if (client.config.mode !== "admin") {
     throw new Error(`Schema tools require admin mode for instance "${name}".`);
   }
+  // Handlers below also call client.pb directly, which does not log in by itself.
+  await client.ensureAuthentication();
   return { name, client };
 }
 
@@ -258,6 +261,7 @@ export function registerSchemaWriteTools(
         fields: z.array(fieldInput).max(500).optional(),
         data: collectionDataInput.optional(),
         dry_run: z.boolean().default(false),
+        confirm_token: z.string().min(1).max(4096).optional(),
       }).refine(
         ({ name, data }) => name !== undefined || data !== undefined,
         { message: "Provide name or data.", path: ["name"] },
@@ -265,9 +269,9 @@ export function registerSchemaWriteTools(
       outputSchema: toolOutputSchema,
       annotations: adminAnnotations,
     },
-    async ({ instance, name, type, fields, data, dry_run }) => {
+    async ({ instance, name, type, fields, data, dry_run, confirm_token }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const scaffolds = await client.read(() => client.pb.collections.getScaffolds());
         const requestedType = type ?? (typeof data?.type === "string" ? data.type : "base");
         if (requestedType !== "base" && requestedType !== "auth" && requestedType !== "view") {
@@ -337,6 +341,23 @@ export function registerSchemaWriteTools(
             wouldMutate: true,
           });
         }
+        // SAFETY: SDK models are plain JSON objects.
+        const newlyPublic = newlyPublicRules(scaffold as unknown as Record<string, unknown>, body);
+        if (newlyPublic.length > 0) {
+          const args = { name: collectionName, type: requestedType, fields, data };
+          const preview = { collection: collectionName, newlyPublic };
+          if (!confirm_token) {
+            return toolResult("This opens rules to everyone; call again with confirm_token.", {
+              action: "preview",
+              ...preview,
+              confirm_token: createConfirmation(
+                config.confirmationSecret, instanceName, "pb_collection_create", args, preview),
+            });
+          }
+          await consumeConfirmation(
+            config.stateDir, config.confirmationSecret, confirm_token,
+            instanceName, "pb_collection_create", args, preview);
+        }
         return auditedSchemaWrite(
           config,
           client,
@@ -369,7 +390,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, data, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const body: Record<string, unknown> = { ...existing, ...data };
         if (Array.isArray(body.fields)) {
@@ -393,6 +414,8 @@ export function registerSchemaWriteTools(
           renamedTo: typeof body.name === "string" ? body.name : existing.name,
           removedFields: removedFields.map((field) => field.name),
           removedFieldCount: removedFields.length,
+          // SAFETY: SDK models are plain JSON objects.
+          newlyPublic: newlyPublicRules(existing as unknown as Record<string, unknown>, body),
         };
         if (dry_run) {
           return toolResult("Collection update dry run", {
@@ -402,9 +425,9 @@ export function registerSchemaWriteTools(
             wouldMutate: true,
           });
         }
-        if (removedFields.length > 0) {
+        if (removedFields.length > 0 || preview.newlyPublic.length > 0) {
           if (!confirm_token) {
-            return toolResult("Collection update preview; field removal requires a confirm_token.", {
+            return toolResult("Collection update preview; removing fields or opening rules requires a confirm_token.", {
               action: "preview",
               ...preview,
               confirm_token: createConfirmation(
@@ -458,7 +481,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const preview = await collectionPreview(client, collection);
         if (dry_run) {
           return toolResult("Collection delete dry run", {
@@ -523,7 +546,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const preview = await collectionPreview(client, collection);
         if (dry_run) {
           return toolResult("Collection truncate dry run", {
@@ -586,7 +609,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, field, dry_run }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const normalizedField = await resolveRelations(client, [field]);
         const fields = [...existing.fields, ...(normalizedField as Array<Record<string, unknown>>)];
@@ -626,7 +649,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, field, data, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const current = existing.fields.find((item) => item.id === field || item.name === field);
         if (!current) throw new Error(`Field "${field}" was not found in collection "${collection}".`);
@@ -702,7 +725,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, field, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const current = existing.fields.find((item) => item.id === field || item.name === field);
         if (!current) throw new Error(`Field "${field}" was not found in collection "${collection}".`);
@@ -772,7 +795,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, index, dry_run }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const indexes = [...existing.indexes];
         if (!indexes.includes(index)) indexes.push(index);
@@ -811,7 +834,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collection, index, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const exact = existing.indexes.find((item) => item === index);
         const byName = existing.indexes.find((item) => {
@@ -877,7 +900,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, query }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const rows = await client.read(() => client.pb.collections.dryRunViewQuery(query));
         return toolResult(`View query preview (instance "${instanceName}")`, rows);
       } catch (error) {
@@ -899,7 +922,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, fields }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const collections = await client.read(() =>
           client.pb.collections.getFullList(fields === undefined ? {} : { fields }));
         return toolResult(`PocketBase schema export (instance "${instanceName}")`, collections);
@@ -924,9 +947,9 @@ export function registerSchemaWriteTools(
     async ({ sourceInstance, targetInstance, source }) => {
       try {
         const sourceClient = source === undefined
-          ? instanceClient(clients, sourceInstance)
+          ? await instanceClient(clients, sourceInstance)
           : undefined;
-        const target = instanceClient(clients, targetInstance);
+        const target = await instanceClient(clients, targetInstance);
         const sourceCollections = source ??
           (await sourceClient!.client.read(() => sourceClient!.client.pb.collections.getFullList()));
         const targetCollections = await target.client.read(() =>
@@ -958,7 +981,7 @@ export function registerSchemaWriteTools(
     },
     async ({ instance, collections, deleteMissing, dry_run, create_backup, confirm_token }) => {
       try {
-        const { name: instanceName, client } = instanceClient(clients, instance);
+        const { name: instanceName, client } = await instanceClient(clients, instance);
         const existing = await client.pb.collections.getFullList();
         const importedNames = new Set(collections.map((item) => String(item.name)));
         const missing = existing.filter((item) => !importedNames.has(item.name));
@@ -1023,7 +1046,15 @@ export function registerSchemaWriteTools(
             }
           }
         }
+        const newlyPublic = merged.flatMap((item: Record<string, unknown>) => {
+          // authRule "" is PocketBase's default for new auth collections.
+          // SAFETY: SDK models are plain JSON objects.
+          const current = existingByName.get(String(item.name)) as unknown as Record<string, unknown> | undefined;
+          const before = current ?? { authRule: "" };
+          return newlyPublicRules(before, { ...current, ...item }).map((rule) => `${String(item.name)}.${rule}`);
+        });
         const preview = {
+          newlyPublic,
           deleteMissing,
           importedCollectionCount: collections.length,
           missingCollectionNames: missing.map((item) => item.name),
@@ -1040,9 +1071,9 @@ export function registerSchemaWriteTools(
         if (dry_run) {
           return toolResult("Schema import dry run", { action: "import", preview, wouldMutate: true });
         }
-        if (deleteMissing) {
+        if (deleteMissing || newlyPublic.length > 0) {
           if (!confirm_token) {
-            return toolResult("Schema import deleteMissing preview; call again with confirm_token.", {
+            return toolResult("Schema import preview (deletes or public rules); call again with confirm_token.", {
               action: "preview",
               ...preview,
               confirm_token: createConfirmation(

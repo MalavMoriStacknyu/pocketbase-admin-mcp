@@ -47,3 +47,14 @@ export function isToolAllowedForAnyInstance(
   return Object.keys(config.instances).some((instanceName) =>
     isToolAllowed(config, instanceName, toolName));
 }
+
+/** Every instance a call touches; pb_schema_diff names two. */
+export function targetedInstances(toolName: string, args: unknown): string[] {
+  const input = (args ?? {}) as Record<string, unknown>;
+  const name = (value: unknown) => typeof value === "string" ? value : "default";
+  if (toolName !== "pb_schema_diff") return [name(input.instance)];
+  return [
+    name(input.targetInstance),
+    ...(input.source === undefined ? [name(input.sourceInstance)] : []),
+  ];
+}

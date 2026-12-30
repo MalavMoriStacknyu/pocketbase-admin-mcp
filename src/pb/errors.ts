@@ -21,7 +21,7 @@ export function pocketBaseErrorMessage(
 ): string {
   if (!(error instanceof ClientResponseError)) {
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      return `PocketBase request to ${url} timed out after 30 seconds. Check server load and network connectivity.`;
+      return `PocketBase request to ${url} timed out. A write may still have happened; check before retrying.`;
     }
     return `PocketBase request to ${url} failed: ${
       error instanceof Error ? error.message : String(error)
@@ -29,6 +29,9 @@ export function pocketBaseErrorMessage(
   }
 
   const status = error.status;
+  if (error.isAbort || (error.originalError as { name?: string } | null)?.name === "TimeoutError") {
+    return `PocketBase request to ${url} timed out. A write may still have happened; check before retrying.`;
+  }
   if (status === 0) {
     return `Could not reach PocketBase at ${url}. Check that the server is running and the URL is correct.`;
   }

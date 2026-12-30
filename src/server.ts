@@ -9,7 +9,7 @@ import { registerAuthRulesFileTools } from "./tools/auth-rules-files.js";
 import { registerAdminTools } from "./tools/admin-m5.js";
 import { registerDevTools } from "./tools/dev-m6.js";
 import { registerM6Extras } from "./m6.js";
-import { isToolAllowed, isToolAllowedForAnyInstance } from "./safety/tool-policy.js";
+import { isToolAllowed, isToolAllowedForAnyInstance, targetedInstances } from "./safety/tool-policy.js";
 import { toolOutputSchema, toolResult } from "./util/output.js";
 
 const healthOutputSchema = z.object({
@@ -107,11 +107,9 @@ export function createServer(config: AppConfig): McpServer {
     }
 
     const guardedCallback = async (args: unknown, context: unknown) => {
-      const instanceName = args && typeof args === "object" &&
-        "instance" in args && typeof args.instance === "string"
-        ? args.instance
-        : "default";
-      if (!isToolAllowed(config, instanceName, name)) {
+      const instanceName = targetedInstances(name, args)
+        .find((instance) => !isToolAllowed(config, instance, name));
+      if (instanceName !== undefined) {
         return {
           content: [{
             type: "text" as const,

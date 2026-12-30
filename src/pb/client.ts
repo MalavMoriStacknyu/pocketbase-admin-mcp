@@ -15,6 +15,7 @@ export class PocketBaseClient {
   constructor(
     readonly config: PocketBaseInstance,
     private readonly timeoutMs = 30_000,
+    private readonly writeTimeoutMs = 600_000,
   ) {
     this.pb = new PocketBase(config.url);
     this.pb.autoCancellation(false).autoClearAuthStore(false);
@@ -25,7 +26,10 @@ export class PocketBaseClient {
       url,
       options: {
         ...options,
-        signal: AbortSignal.timeout(this.timeoutMs),
+        // Writes (backup, restore, SQL, upload, import) can take far longer than reads.
+        signal: AbortSignal.timeout(
+          !options.method || options.method === "GET" ? this.timeoutMs : this.writeTimeoutMs,
+        ),
       },
     });
   }
@@ -59,7 +63,7 @@ export class PocketBaseClient {
     }
   }
 
-  private async ensureAuthentication(): Promise<void> {
+  async ensureAuthentication(): Promise<void> {
     if (this.authMethod !== "password") return;
     const token = this.pb.authStore.token;
     if (!token || isTokenExpired(token, 120)) {

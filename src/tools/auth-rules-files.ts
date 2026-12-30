@@ -10,6 +10,7 @@ import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { isWithin, prepareWritePath } from "../util/paths.js";
+import { publicRuleFields } from "../util/rules.js";
 
 const readAnnotations = {
   readOnlyHint: true,
@@ -141,11 +142,6 @@ function broadWriteRule(collection: Record<string, unknown>): string[] {
   return ["createRule", "updateRule", "deleteRule"]
     .filter((key) => collection[key] === "")
     .map((key) => key);
-}
-
-function publicRuleFields(collection: Record<string, unknown>): string[] {
-  return ["listRule", "viewRule", "createRule", "updateRule", "deleteRule", "authRule", "manageRule"]
-    .filter((key) => collection[key] === "");
 }
 
 export function registerAuthRulesFileTools(
@@ -575,8 +571,9 @@ export function registerAuthRulesFileTools(
             args,
             preview,
           );
+          // A throwaway client: the SDK stores the user's token on whichever client logs in.
           const result = await client.write(() =>
-            client.pb.collection(resolved.name).authWithOTP(otpId, password));
+            new PocketBase(client.config.url).collection(resolved.name).authWithOTP(otpId, password));
           await appendAudit(config.stateDir, {
             instance: name,
             tool: "pb_user_auth_otp",
@@ -855,6 +852,7 @@ export function registerAuthRulesFileTools(
           const existing = await client.read(() =>
             client.pb.collections.getOne(collection));
           const body = { ...existing, ...rules };
+          // SAFETY: SDK models are plain JSON objects.
           const previousPublic = publicRuleFields(existing as unknown as Record<string, unknown>);
           const requestedPublic = publicRuleFields(body);
           const publicExposureChanged =
@@ -943,12 +941,15 @@ export function registerAuthRulesFileTools(
     server.registerTool(
       "pb_rules_test",
       {
-        description: "Test one collection action as a guest or chosen auth record. Write actions require allowMutations and are not permitted to target _superusers.",
+        description: "Test one collection action on a record as a guest, or as the auth record given in asUser. Write actions require allowMutations and are not permitted to target _superusers.",
         inputSchema: z.object({
           instance: instanceInput,
           collection: collectionInput,
           action: z.enum(["list", "view", "create", "update", "delete"]),
-          recordId: z.string().min(1).max(255).optional(),
+          recordId: z.string().min(1).max(255).optional()
+            .describe("Record to view, update, or delete."),
+          asUser: z.object({ collection: collectionInput, id: z.string().min(1).max(255) }).optional()
+            .describe("Auth record to act as; omit to test as a guest."),
           data: recordDataInput.optional(),
           allowMutations: z.boolean().default(false),
         }),
@@ -960,7 +961,7 @@ export function registerAuthRulesFileTools(
           openWorldHint: true,
         },
       },
-      async ({ instance, collection, action, recordId, data, allowMutations }) => {
+      async ({ instance, collection, action, recordId, asUser, data, allowMutations }) => {
         try {
           const { name, client } = instanceClient(clients, instance);
           const target = await client.read(() => client.pb.collections.getOne(collection));
@@ -973,11 +974,15 @@ export function registerAuthRulesFileTools(
             throw new Error("Write-rule tests require a disposable instance; set disposable:true in PB_MCP_CONFIG for named instances or PB_MCP_DISPOSABLE=true for the default instance.");
           }
 
+          if (action === "list" && recordId) {
+            throw new Error("list takes no recordId; use asUser to choose who is listing.");
+          }
           let testClient: PocketBase;
-          if (recordId) {
-            if (target.type !== "auth") throw new Error("recordId is only valid for auth collections.");
+          if (asUser) {
+            const users = await authCollection(client, asUser.collection);
+            if (users.name === "_superusers") throw new Error("asUser cannot be a superuser.");
             testClient = await client.read(() =>
-              client.pb.collection(collection).impersonate(recordId, 60));
+              client.pb.collection(users.name).impersonate(asUser.id, 60));
           } else {
             testClient = new PocketBase(client.config.url);
           }
@@ -1017,13 +1022,14 @@ export function registerAuthRulesFileTools(
             await appendAudit(config.stateDir, {
               instance: name,
               tool: "pb_rules_test",
-              arguments: { collection, action, recordId, data, allowMutations },
+              arguments: { collection, action, recordId, asUser, data, allowMutations },
               outcome: allowed ? "success" : "failure",
             });
           }
           return toolResult(`Rules test: ${action}`, {
             collection,
             action,
+            asUser: asUser ?? "guest",
             allowed,
             status,
             result,

@@ -374,7 +374,8 @@ Schema mutation tools require `PB_MCP_MODE=admin` and the `schema` toolset:
 - Views and schema: `pb_view_preview`, `pb_schema_export`,
   `pb_schema_diff`, `pb_schema_import`
 
-All schema mutations accept `dry_run`. Collection and field updates preserve
+All schema mutations accept `dry_run`. Creating, updating, or importing a
+collection that opens a rule to everyone (`""`) needs a `confirm_token`. Collection and field updates preserve
 existing field IDs; replacing a collection's `fields` array drops fields omitted
 from the replacement. Field removal, field type changes, collection deletion,
 truncation, index removal, and schema import with `deleteMissing` require
@@ -399,6 +400,8 @@ Enable the `auth`, `rules`, and `files` toolsets to expose:
 Auth user writes allow write/admin mode except `_superusers`, which require
 admin mode. Verification, password-reset, email-change, OTP authentication,
 impersonation, and external-auth unlink actions require confirmation.
+`pb_rules_test` acts as a guest unless `asUser: {collection, id}` is given;
+`recordId` is the record being viewed, updated, or deleted.
 `pb_user_impersonate` is the only M4 tool that returns an auth token; it is
 short-lived and must not be logged or forwarded. OTP authentication and refresh
 do not return auth tokens.
