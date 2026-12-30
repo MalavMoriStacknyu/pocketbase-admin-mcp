@@ -2,7 +2,7 @@
 
 - Follow the supplied milestone order. M0-M7 are complete.
 - Use `@modelcontextprotocol/server` 2.6.0 and `@modelcontextprotocol/client` 2.6.0, using the official v2 `serveStdio` entry point and Zod 4 object schemas.
-- Use PocketBase JS SDK 0.29.0 and support PocketBase server 0.43.3+. The integration test downloads the server release from `ganigeorgiev.com`, verifies the official `checksums.txt` SHA-256 entry, then provisions a disposable superuser before starting `serve`.
+- Use PocketBase JS SDK 0.30.0 and support PocketBase server 0.43.3+. The integration test downloads the server release from `ganigeorgiev.com`, verifies the official `checksums.txt` SHA-256 entry, then provisions a disposable superuser before starting `serve`.
 - Keep `default` configured from environment variables and add named instances from `PB_MCP_CONFIG`; instance secrets are never included in health output.
 - `pb_health` reports `version: null` when the health endpoint does not expose a version. The verified `/api/health` response has health status, message and data, but no guaranteed version field.
 - Read-only schema and record inspection is registered only for enabled toolsets. Record write tools require non-readonly mode; destructive operations additionally require confirmation controls.

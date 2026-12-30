@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { createRequire } from "node:module";
 import * as z from "zod/v4";
 import type { AppConfig } from "./config.js";
 import { PocketBaseClient } from "./pb/client.js";
@@ -60,6 +61,9 @@ async function readTool(
   }
 }
 
+// Read from package.json so the reported version cannot drift from the published one.
+const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
+
 export function createClients(config: AppConfig): Map<string, PocketBaseClient> {
   return new Map(
     Object.entries(config.instances).map(([name, instance]) => [
@@ -71,7 +75,7 @@ export function createClients(config: AppConfig): Map<string, PocketBaseClient> 
 
 export function createServer(config: AppConfig, clients = createClients(config)): McpServer {
   const server = new McpServer(
-    { name: "pocketbase-mcp", version: "0.1.0" },
+    { name: "pocketbase-mcp", version },
     { maxToolInputElements: 10_000 },
   );
 
