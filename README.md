@@ -198,6 +198,9 @@ matched record IDs and require confirmation. Bulk delete previews also include
 cascade impact and file references. The batch must be enabled and within
 `batch.maxRequests`; there is no non-atomic fallback.
 
+Record JSON/CSV import and export files are limited to 10 MB. Export files use
+exclusive creation and do not overwrite existing paths.
+
 Every attempted PocketBase record mutation is appended to `audit.jsonl` under
 the state directory, with secret-like argument fields redacted. Keep the state
 directory private. These confirmations help prevent mistakes, not a hostile

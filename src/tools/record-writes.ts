@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readFile, realpath } from "node:fs/promises";
+import { open, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
@@ -374,12 +374,26 @@ async function dataRoot(config: AppConfig): Promise<string> {
   return realpath(config.dataDir);
 }
 
+export const recordFileMaxBytes = 10 * 1024 * 1024;
+
+export function assertRecordFileSize(size: number, operation: "Import" | "Export"): void {
+  if (!Number.isSafeInteger(size) || size < 0) {
+    throw new Error(`${operation} file size is invalid.`);
+  }
+  if (size > recordFileMaxBytes) {
+    throw new Error(`${operation} file exceeds the 10 MB limit.`);
+  }
+}
+
 async function readImportFile(config: AppConfig, path: string): Promise<{ resolved: string; source: string }> {
   const root = await dataRoot(config);
   const resolved = await realpath(isAbsolute(path) ? path : resolve(root, path));
   if (!isWithin(root, resolved)) {
     throw new Error("Import path must resolve inside PB_MCP_DATA_DIR.");
   }
+  const info = await stat(resolved);
+  if (!info.isFile()) throw new Error("Import path must be a regular file.");
+  assertRecordFileSize(info.size, "Import");
   return { resolved, source: await readFile(resolved, "utf8") };
 }
 
@@ -448,6 +462,7 @@ export function registerRecordWriteTools(
         const source = format === "csv"
           ? serializeCsvRows(safeRecords)
           : JSON.stringify(safeRecords, null, 2);
+        assertRecordFileSize(Buffer.byteLength(source, "utf8"), "Export");
         const root = await dataRoot(config);
         const destination = await prepareWritePath(
           root,
