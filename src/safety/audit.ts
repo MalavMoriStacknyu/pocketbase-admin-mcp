@@ -1,4 +1,4 @@
-import { mkdir, open } from "node:fs/promises";
+import { chmod, mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { redactSecrets } from "../util/output.js";
 
@@ -13,6 +13,7 @@ export async function appendAudit(
 ): Promise<void> {
   const path = join(stateDir, "audit.jsonl");
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await chmod(dirname(path), 0o700);
   const handle = await open(path, "a", 0o600);
   try {
     await handle.chmod(0o600);

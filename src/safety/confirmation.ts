@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, open, readdir, stat, unlink } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 const confirmationLifetimeMs = 5 * 60 * 1000;
@@ -129,6 +129,8 @@ export async function consumeConfirmation(
 
   const usedDirectory = join(stateDir, "used-confirmations");
   await mkdir(usedDirectory, { recursive: true, mode: 0o700 });
+  await chmod(stateDir, 0o700);
+  await chmod(usedDirectory, 0o700);
   try {
     const cutoff = Date.now() - 10 * 60 * 1000;
     for (const name of await readdir(usedDirectory)) {

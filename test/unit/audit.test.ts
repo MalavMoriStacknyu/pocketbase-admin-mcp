@@ -1,4 +1,4 @@
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, readFileSync, mkdtempSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,6 +13,25 @@ afterEach(() => {
 });
 
 describe("mutation audit log", () => {
+  it("tightens existing state directory permissions", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "pocketbase-mcp-audit-mode-"));
+    tempDirectories.push(directory);
+    const stateDirectory = join(directory, "state");
+    mkdirSync(stateDirectory);
+    chmodSync(stateDirectory, 0o755);
+
+    await appendAudit(stateDirectory, {
+      instance: "default",
+      tool: "pb_record_create",
+      arguments: {},
+      outcome: "success",
+    });
+
+    if (process.platform !== "win32") {
+      expect(statSync(stateDirectory).mode & 0o777).toBe(0o700);
+    }
+  });
+
   it("appends JSONL entries with redacted arguments", async () => {
     const directory = mkdtempSync(join(tmpdir(), "pocketbase-mcp-audit-"));
     tempDirectories.push(directory);
