@@ -1,6 +1,6 @@
 # Implementation decisions
 
-- Follow the supplied milestone order. M0-M7 are complete; future work may add the remaining bulk/import/seed tools only after the milestone definition is extended.
+- Follow the supplied milestone order. M0-M7 are complete.
 - Use `@modelcontextprotocol/server` 2.6.0 and `@modelcontextprotocol/client` 2.6.0, using the official v2 `serveStdio` entry point and Zod 4 object schemas.
 - Use PocketBase JS SDK 0.29.0 and support PocketBase server 0.43.3+. The integration test downloads the server release from `ganigeorgiev.com`, verifies the official `checksums.txt` SHA-256 entry, then provisions a disposable superuser before starting `serve`.
 - Keep `default` configured from environment variables and add named instances from `PB_MCP_CONFIG`; instance secrets are never included in health output.
@@ -28,7 +28,7 @@
 - M6 hook discovery uses the same regular-file and symlink-safe inventory rules under `PB_MCP_DATA_DIR/pb_hooks`.
 - M6 realtime watches are bounded to 60 seconds and 200 events, default to 5 seconds and 50 events, and never watch `_` system collections. Realtime subscriptions are automatically unsubscribed on completion or error.
 - M6 HTTP uses the official MCP 2026-era createMcpHandler and Node adapter, binds localhost only, requires a bearer token, and validates Host/Origin headers. Stdio remains the default transport.
-- M7 packages the server as the scoped npm name `@stacknyu/pocketbase-mcp`, because the unscoped name `pocketbase-mcp` is already published. `prepack` rebuilds `dist`; Docker builds in a separate stage and runs production dependencies as the `node` user.
+- M7 packages the server as the scoped npm name `@malavmoristacknyu/pocketbase-mcp`, because the unscoped name `pocketbase-mcp` is already published. `prepack` rebuilds `dist`; Docker builds in a separate stage and runs production dependencies as the `node` user.
 - Remote PocketBase URLs require HTTPS; plain HTTP is allowed only for loopback hosts. HTTP MCP bindings are limited to loopback hosts.
 - External-auth unlink operations require admin mode. M6 resources redact secret-like collection/settings fields, and SQL audit entries replace free-form SQL text with a redacted marker plus length.
 

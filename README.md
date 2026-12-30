@@ -19,11 +19,11 @@ npm start
 
 ## Package
 
-The package is published as `@stacknyu/pocketbase-mcp`. The unscoped
+The npm package name is `@malavmoristacknyu/pocketbase-mcp`. The unscoped
 `pocketbase-mcp` name is already owned by another package.
 
 ```sh
-npx -y @stacknyu/pocketbase-mcp
+npx -y @malavmoristacknyu/pocketbase-mcp
 ```
 
 Run it in write/admin mode only with a persistent confirmation secret and state
@@ -35,7 +35,7 @@ PB_TOKEN=your-superuser-token \
 PB_MCP_MODE=admin \
 PB_MCP_CONFIRMATION_SECRET='replace-with-at-least-32-random-characters' \
 PB_MCP_STATE_DIR=/absolute/private/path \
-npx -y @stacknyu/pocketbase-mcp
+npx -y @malavmoristacknyu/pocketbase-mcp
 ```
 
 By default the server connects to `http://127.0.0.1:8090` without credentials.
@@ -130,7 +130,7 @@ with the same stdio shape:
   "mcpServers": {
     "pocketbase": {
       "command": "npx",
-      "args": ["-y", "@stacknyu/pocketbase-mcp"],
+      "args": ["-y", "@malavmoristacknyu/pocketbase-mcp"],
       "env": {
         "PB_URL": "http://127.0.0.1:8090",
         "PB_TOKEN": "your-superuser-token",
