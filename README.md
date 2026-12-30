@@ -147,6 +147,50 @@ depends on the selected instance's access mode.
 | `write` | Permits only operations explicitly supported in write mode. Admin-only operations and protected system collections remain blocked. |
 | `admin` | Permits admin-only operations, including schema changes and supported superuser/system-collection operations. |
 
+### Access-level commands
+
+Run one of these commands in a terminal, replacing the URL and credential
+placeholders. `PB_MCP_TOOLSETS=all` enables every toolset; the selected mode
+still limits which PocketBase operations those tools may perform.
+
+Full admin access with all toolsets:
+
+```sh
+PB_URL=http://127.0.0.1:8090 \
+PB_TOKEN=your-superuser-token \
+PB_MCP_MODE=admin \
+PB_MCP_TOOLSETS=all \
+PB_MCP_CONFIRMATION_SECRET='replace-with-at-least-32-random-characters' \
+PB_MCP_STATE_DIR=/absolute/private/path \
+npx -y pocketbase-admin-mcp
+```
+
+Write access with all toolsets (admin-only operations remain unavailable):
+
+```sh
+PB_URL=http://127.0.0.1:8090 \
+PB_TOKEN=your-superuser-token \
+PB_MCP_MODE=write \
+PB_MCP_TOOLSETS=all \
+PB_MCP_CONFIRMATION_SECRET='replace-with-at-least-32-random-characters' \
+PB_MCP_STATE_DIR=/absolute/private/path \
+npx -y pocketbase-admin-mcp
+```
+
+Read-only access with all toolsets:
+
+```sh
+PB_URL=http://127.0.0.1:8090 \
+PB_TOKEN=your-superuser-token \
+PB_MCP_MODE=readonly \
+PB_MCP_TOOLSETS=all \
+npx -y pocketbase-admin-mcp
+```
+
+Keep the confirmation secret stable and the state directory private and
+persistent. Remote instances default to read-only; write and admin modes for
+remote URLs also require `PB_MCP_ALLOW_REMOTE_WRITES=true`.
+
 Toolsets do not grant permissions by themselves: for example, enabling `schema`
 does not permit schema changes unless the selected instance is in `admin` mode.
 Remote instances default to `readonly`; setting
