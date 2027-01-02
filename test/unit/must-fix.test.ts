@@ -58,7 +58,16 @@ beforeAll(async () => {
           indexes: [],
           listRule: null,
         }
-      : { id: name, name, type: name === "users" || name === "_superusers" ? "auth" : "base", fields: [], indexes: [], listRule: null };
+      : name === "_superusers" || name === "pbc_3142635823" ? {
+          id: "pbc_3142635823",
+          name: "_superusers",
+          type: "auth",
+          system: true,
+          fields: [],
+          indexes: [],
+          listRule: null,
+        }
+      : { id: name, name, type: name === "users" ? "auth" : "base", fields: [], indexes: [], listRule: null };
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify(body));
   });
@@ -723,5 +732,16 @@ describe("audit regressions", () => {
     expect(auditText).toContain('"privateKey":"[REDACTED]"');
     expect(auditText).not.toContain("SECRET_KEY_MATERIAL");
     expect(auditText).not.toContain("apple-jwt-secret");
+  });
+
+  it("blocks pb_realtime_watch on _superusers even when targeted by collection ID", async () => {
+    const call = await connect();
+    const byName = await call("pb_realtime_watch", { collection: "_superusers" });
+    expect(byName.error).toBe(true);
+    expect(byName.text).toContain("system collections");
+
+    const byId = await call("pb_realtime_watch", { collection: "pbc_3142635823" });
+    expect(byId.error).toBe(true);
+    expect(byId.text).toContain("system collections");
   });
 });

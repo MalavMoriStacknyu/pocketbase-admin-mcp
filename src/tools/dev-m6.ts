@@ -469,14 +469,17 @@ export function registerDevTools(
         if (collection === "_superusers" || collection.startsWith("_")) {
           throw new Error("Realtime watches cannot target system collections.");
         }
-        await client.read(() => client.pb.collections.getOne(collection));
+        const resolved = await client.read(() => client.pb.collections.getOne(collection));
+        if (resolved.system === true || resolved.name === "_superusers" || resolved.name.startsWith("_")) {
+          throw new Error("Realtime watches cannot target system collections.");
+        }
         const events: unknown[] = [];
         let resolveWatch: (() => void) | undefined;
         const completed = new Promise<void>((resolve) => {
           resolveWatch = resolve;
         });
         const topic = recordId ?? "*";
-        unsubscribe = await client.pb.collection(collection).subscribe(topic, (event) => {
+        unsubscribe = await client.pb.collection(resolved.name).subscribe(topic, (event) => {
           events.push(event);
           if (events.length >= maxEvents) resolveWatch?.();
         });
