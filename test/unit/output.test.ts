@@ -56,7 +56,19 @@ describe("secret key matching", () => {
   it("keeps ordinary fields and redacts secret ones", () => {
     const ordinary = { tokenCount: 5, secretary: "Ann", s3_url: "x", smtpHost: "h" };
     expect(redactSecrets(ordinary)).toEqual(ordinary);
-    for (const key of ["password", "tokenKey", "authToken", "clientSecret", "accessKey", "api_key", "smtp", "s3"]) {
+    for (const key of [
+      "password",
+      "tokenKey",
+      "authToken",
+      "clientSecret",
+      "accessKey",
+      "api_key",
+      "authorization",
+      "cookie",
+      "set-cookie",
+      "smtp",
+      "s3",
+    ]) {
       expect(redactSecrets({ [key]: "v" })).toEqual({ [key]: "[REDACTED]" });
     }
   });

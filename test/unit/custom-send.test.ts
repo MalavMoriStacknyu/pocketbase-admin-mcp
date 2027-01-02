@@ -69,6 +69,17 @@ beforeAll(async () => {
       res.end(JSON.stringify({ message: "unauthorized" }));
       return;
     }
+    if (path === "/api/custom/echo-headers") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        headers: {
+          authorization: req.headers.authorization ?? null,
+          cookie: "sid=secret-cookie",
+        },
+        rawToken: req.headers.authorization ?? null,
+      }));
+      return;
+    }
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ ok: true, who, path: reqUrl, apiKey: "should-redact", echo: bodyText || null }));
   });
@@ -240,5 +251,39 @@ describe("pb_custom_send", () => {
     expect(unauthRes.error).toBe(false);
     expect(unauthRes.data.status).toBe(401);
     expect(unauthRes.data.ok).toBe(false);
+  });
+
+  it("omits query values and string bodies from audit logs and scrubs echoed auth tokens/headers", async () => {
+    const auditDir = await mkdtemp(join(stateDir, "audit-f8-f9-"));
+    const call = await connect("admin", auditDir);
+
+    const echoRes = await call({
+      path: "/api/custom/echo-headers?token=secret-query-val",
+      authAs: "superuser",
+    });
+    expect(echoRes.error).toBe(false);
+    expect(echoRes.data.body.headers.authorization).toBe("[REDACTED]");
+    expect(echoRes.data.body.headers.cookie).toBe("[REDACTED]");
+    expect(echoRes.data.body.rawToken).toBe("[REDACTED]");
+    expect(echoRes.text).not.toContain(jwt("admin"));
+
+    const bodyArgs = {
+      path: "/api/custom/items?secret=query-secret-2",
+      method: "POST",
+      body: "password=super-secret-form-body",
+      query: { code: "query-param-secret" },
+    };
+    const preview = await call(bodyArgs);
+    expect(preview.error).toBe(false);
+    const confirmed = await call({ ...bodyArgs, confirm_token: preview.data.confirm_token });
+    expect(confirmed.error).toBe(false);
+
+    const audit = await readFile(join(auditDir, "audit.jsonl"), "utf8");
+    expect(audit).not.toContain("secret-query-val");
+    expect(audit).not.toContain("query-secret-2");
+    expect(audit).not.toContain("query-param-secret");
+    expect(audit).not.toContain("super-secret-form-body");
+    expect(audit).toContain('"queryKeys":["code","secret"]');
+    expect(audit).toContain('"sha256"');
   });
 });

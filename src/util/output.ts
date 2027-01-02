@@ -20,6 +20,9 @@ export function isSecretKey(key: string): boolean {
     normalized.includes("apikey") ||
     normalized.includes("privatekey") ||
     /(tokens?|tokenkey|secrets?|secretkey|accesskey)$/.test(normalized) ||
+    normalized === "authorization" ||
+    normalized === "cookie" ||
+    normalized === "setcookie" ||
     normalized === "smtp" ||
     normalized === "s3";
 }

@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { createHash } from "node:crypto";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
@@ -197,6 +198,58 @@ async function readBoundedText(response: Response): Promise<{ text: string; trun
   return { text: new TextDecoder().decode(combined), truncated };
 }
 
+function scrubTokenValue(value: unknown, token: string | undefined): unknown {
+  if (!token || token.length < 8) return value;
+  if (typeof value === "string") {
+    return value.includes(token) ? value.replaceAll(token, "[REDACTED]") : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubTokenValue(item, token));
+  }
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, scrubTokenValue(v, token)]),
+    );
+  }
+  return value;
+}
+
+function sanitizeCustomSendAuditArgs(
+  rawPath: string,
+  method: string,
+  query: Record<string, string | number | boolean | null> | undefined,
+  headerNames: string[] | undefined,
+  body: unknown,
+  authAs: string,
+  asUser: { collection: string; id: string } | undefined,
+) {
+  const [pathOnly, rawQuery] = rawPath.split("?");
+  const queryKeys = new Set<string>(Object.keys(query ?? {}));
+  if (rawQuery) {
+    for (const key of new URLSearchParams(rawQuery).keys()) {
+      queryKeys.add(key);
+    }
+  }
+  const bodySummary = body === undefined
+    ? undefined
+    : typeof body === "string"
+      ? {
+          type: "string",
+          length: body.length,
+          sha256: createHash("sha256").update(body, "utf8").digest("hex"),
+        }
+      : body;
+  return {
+    path: pathOnly,
+    method,
+    ...(queryKeys.size > 0 ? { queryKeys: [...queryKeys].sort() } : {}),
+    headerNames,
+    ...(bodySummary !== undefined ? { body: bodySummary } : {}),
+    authAs,
+    asUser,
+  };
+}
+
 export function registerCustomSendTools(
   server: McpServer,
   config: AppConfig,
@@ -249,7 +302,7 @@ export function registerCustomSendTools(
           : "read";
 
       const headerNames = headers ? Object.keys(headers) : undefined;
-      const auditArgs = { path, method, query, headerNames, body, authAs, asUser };
+      const auditArgs = sanitizeCustomSendAuditArgs(path, method, query, headerNames, body, authAs, asUser);
 
       try {
         const { name, client } = instanceClient(clients, instance, requiredAccess);
@@ -305,7 +358,9 @@ export function registerCustomSendTools(
         }
 
         const timeoutMs = isMutation ? 600_000 : 30_000;
+        let sentAuthToken: string | undefined;
         const executeFetch = async (authToken?: string): Promise<Response> => {
+          sentAuthToken = authToken;
           const headersWithAuth = authToken
             ? { ...requestHeaders, authorization: authToken }
             : requestHeaders;
@@ -378,8 +433,13 @@ export function registerCustomSendTools(
         const responseHeaders: Record<string, string> = {};
         for (const headerName of SAFE_RESPONSE_HEADERS) {
           const value = response.headers.get(headerName);
-          if (value !== null) responseHeaders[headerName] = value;
+          if (value !== null) {
+            const scrubbed = scrubTokenValue(value, sentAuthToken);
+            if (typeof scrubbed === "string") responseHeaders[headerName] = scrubbed;
+          }
         }
+
+        const safeParsedBody = scrubTokenValue(parsedBody, sentAuthToken);
 
         await appendAudit(config.stateDir, {
           instance: name,
@@ -397,7 +457,7 @@ export function registerCustomSendTools(
             status: response.status,
             ok: response.ok,
             headers: responseHeaders,
-            body: parsedBody,
+            body: safeParsedBody,
             bodyTruncated,
           },
         );
