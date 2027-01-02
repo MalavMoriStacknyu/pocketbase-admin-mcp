@@ -84,6 +84,52 @@ export function schemaBackupBasename(now = Date.now()): string {
   return `mcp_m3_${now}.zip`;
 }
 
+function fieldExposureOrNarrowingChanges(
+  existingFields: Array<Record<string, unknown>>,
+  nextFields: Array<Record<string, unknown>>,
+): { unhiddenFields: string[]; narrowedFields: string[] } {
+  const unhiddenFields: string[] = [];
+  const narrowedFields: string[] = [];
+  for (const current of existingFields) {
+    const currentId = typeof current.id === "string" ? current.id : undefined;
+    const currentName = typeof current.name === "string" ? current.name : "";
+    const next = nextFields.find((item) =>
+      currentId && typeof item.id === "string" ? item.id === currentId : item.name === currentName,
+    );
+    if (!next) continue;
+    const label = currentName || (typeof next.name === "string" ? next.name : "");
+    if (current.hidden === true && next.hidden !== true) {
+      unhiddenFields.push(label);
+    }
+    const typeChanged = next.type !== undefined && next.type !== current.type;
+    const maxSelectShrank =
+      typeof current.maxSelect === "number" &&
+      typeof next.maxSelect === "number" &&
+      current.maxSelect > 1 &&
+      next.maxSelect > 0 &&
+      next.maxSelect < current.maxSelect;
+    const narrowedToInt = current.onlyInt !== true && next.onlyInt === true;
+    const maxShrank =
+      typeof current.max === "number" &&
+      typeof next.max === "number" &&
+      next.max > 0 &&
+      (current.max === 0 || next.max < current.max);
+    const minIncreased =
+      typeof current.min === "number" &&
+      typeof next.min === "number" &&
+      next.min > current.min;
+    const nextValues = Array.isArray(next.values) ? next.values : undefined;
+    const removedSelectValues =
+      Array.isArray(current.values) &&
+      nextValues !== undefined &&
+      current.values.some((val) => typeof val === "string" && !nextValues.includes(val));
+    if (typeChanged || maxSelectShrank || narrowedToInt || maxShrank || minIncreased || removedSelectValues) {
+      narrowedFields.push(label);
+    }
+  }
+  return { unhiddenFields, narrowedFields };
+}
+
 async function resolveRelations(
   client: PocketBaseClient,
   fields: unknown,
@@ -425,6 +471,12 @@ export function registerSchemaWriteTools(
           !newFields.some((item) => item.id ? item.id === field.id : item.name === field.name));
         // SAFETY: SDK models are plain JSON objects.
         const existingRecord = existing as unknown as Record<string, unknown>;
+        const fieldChanges = Array.isArray(data.fields)
+          ? fieldExposureOrNarrowingChanges(
+              existingFields as unknown as Array<Record<string, unknown>>,
+              newFields as Array<Record<string, unknown>>,
+            )
+          : { unhiddenFields: [], narrowedFields: [] };
         const viewQueryChanged = typeof body.viewQuery === "string" &&
           body.viewQuery !== (typeof existingRecord.viewQuery === "string" ? existingRecord.viewQuery : undefined);
         const preview = {
@@ -432,6 +484,8 @@ export function registerSchemaWriteTools(
           renamedTo: typeof body.name === "string" ? body.name : existing.name,
           removedFields: removedFields.map((field) => field.name),
           removedFieldCount: removedFields.length,
+          unhiddenFields: fieldChanges.unhiddenFields,
+          narrowedFields: fieldChanges.narrowedFields,
           newlyPublic: newlyPublicRules(existingRecord, body),
           changedRules: changedRuleFields(existingRecord, body),
           viewQueryChanged,
@@ -445,9 +499,16 @@ export function registerSchemaWriteTools(
             wouldMutate: true,
           });
         }
-        if (removedFields.length > 0 || preview.newlyPublic.length > 0 || preview.changedRules.length > 0 || viewQueryChanged) {
+        if (
+          removedFields.length > 0 ||
+          preview.newlyPublic.length > 0 ||
+          preview.changedRules.length > 0 ||
+          viewQueryChanged ||
+          fieldChanges.unhiddenFields.length > 0 ||
+          fieldChanges.narrowedFields.length > 0
+        ) {
           if (!confirm_token) {
-            return toolResult("Collection update preview; removing fields, changing rules, or updating viewQuery requires a confirm_token.", {
+            return toolResult("Collection update preview; removing/unhiding/narrowing fields, changing rules, or updating viewQuery requires a confirm_token.", {
               action: "preview",
               ...preview,
               confirm_token: createConfirmation(
@@ -477,7 +538,7 @@ export function registerSchemaWriteTools(
           "pb_collection_update",
           { collection, data },
           () => client.pb.collections.update(existing.id, body),
-          removedFields.length > 0 && create_backup,
+          (removedFields.length > 0 || fieldChanges.narrowedFields.length > 0) && create_backup,
         );
       } catch (error) {
         return toolError(errorMessage(error));
@@ -676,32 +737,43 @@ export function registerSchemaWriteTools(
         const incoming = await resolveRelations(client, [{ ...current, ...data }]);
         const updatedField = (incoming as Array<Record<string, unknown>>)[0];
         const fields = existing.fields.map((item) => item.id === current.id ? updatedField : item);
-        const destructive = updatedField.type !== current.type;
+        const changes = fieldExposureOrNarrowingChanges(
+          [current as unknown as Record<string, unknown>],
+          [updatedField!],
+        );
+        const unhidden = changes.unhiddenFields.length > 0;
+        const destructive = updatedField.type !== current.type || changes.narrowedFields.length > 0;
         const preview = {
           collection,
           field: current.name,
           renamedTo: typeof updatedField.name === "string" ? updatedField.name : current.name,
           changedTypeFrom: current.type,
           changedTypeTo: updatedField.type,
+          unhidden,
           potentiallyDropsData: destructive,
         };
         if (dry_run) {
           return toolResult("Field update dry run", { action: "update", preview, fields, wouldMutate: true });
         }
-        if (destructive) {
+        if (destructive || unhidden) {
           if (!confirm_token) {
-            return toolResult("Field type change preview; call again with confirm_token.", {
-              action: "preview",
-              ...preview,
-              confirm_token: createConfirmation(
-                config.confirmationSecret,
-                instanceName,
-                "pb_field_update",
-                { collection, field, data },
-                preview,
-              ),
-              create_backup,
-            });
+            return toolResult(
+              unhidden && !destructive
+                ? "Field unhiding preview; call again with confirm_token."
+                : "Field change preview; call again with confirm_token.",
+              {
+                action: "preview",
+                ...preview,
+                confirm_token: createConfirmation(
+                  config.confirmationSecret,
+                  instanceName,
+                  "pb_field_update",
+                  { collection, field, data },
+                  preview,
+                ),
+                create_backup,
+              },
+            );
           }
           await consumeConfirmation(
             config.stateDir,
@@ -1121,10 +1193,28 @@ export function registerSchemaWriteTools(
           const prevQuery = current && typeof current.viewQuery === "string" ? current.viewQuery : undefined;
           return nextQuery !== prevQuery ? [String(item.name)] : [];
         });
+        const unhiddenFieldNames: string[] = [];
+        const narrowedFieldNames: string[] = [];
+        for (const item of merged as Array<Record<string, unknown>>) {
+          const current = existingByName.get(String(item.name));
+          if (!current || !Array.isArray(item.fields)) continue;
+          const changes = fieldExposureOrNarrowingChanges(
+            current.fields as unknown as Array<Record<string, unknown>>,
+            item.fields as Array<Record<string, unknown>>,
+          );
+          for (const fieldName of changes.unhiddenFields) {
+            unhiddenFieldNames.push(`${current.name}.${fieldName}`);
+          }
+          for (const fieldName of changes.narrowedFields) {
+            narrowedFieldNames.push(`${current.name}.${fieldName}`);
+          }
+        }
         const preview = {
           newlyPublic,
           changedRules,
           changedViewQueries,
+          unhiddenFieldNames,
+          narrowedFieldNames,
           deleteMissing,
           importedCollectionCount: collections.length,
           missingCollectionNames: missing.map((item) => item.name),
@@ -1141,9 +1231,16 @@ export function registerSchemaWriteTools(
         if (dry_run) {
           return toolResult("Schema import dry run", { action: "import", preview, wouldMutate: true });
         }
-        if (deleteMissing || newlyPublic.length > 0 || changedRules.length > 0 || changedViewQueries.length > 0) {
+        if (
+          deleteMissing ||
+          newlyPublic.length > 0 ||
+          changedRules.length > 0 ||
+          changedViewQueries.length > 0 ||
+          unhiddenFieldNames.length > 0 ||
+          narrowedFieldNames.length > 0
+        ) {
           if (!confirm_token) {
-            return toolResult("Schema import preview (deletes, rule changes, or view queries); call again with confirm_token.", {
+            return toolResult("Schema import preview (deletes, rule/field changes, or view queries); call again with confirm_token.", {
               action: "preview",
               ...preview,
               confirm_token: createConfirmation(
@@ -1179,7 +1276,7 @@ export function registerSchemaWriteTools(
           "pb_schema_import",
           { collections, deleteMissing },
           () => client.pb.collections.import(resolvedCollections as never, deleteMissing),
-          deleteMissing && create_backup,
+          (deleteMissing || narrowedFieldNames.length > 0) && create_backup,
         );
       } catch (error) {
         return toolError(errorMessage(error));

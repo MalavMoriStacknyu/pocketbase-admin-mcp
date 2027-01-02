@@ -68,6 +68,17 @@ beforeAll(async () => {
           indexes: [],
           listRule: null,
         }
+      : name === "secret_col" ? {
+          id: "secret_col",
+          name: "secret_col",
+          type: "base",
+          fields: [
+            { id: "sf1", name: "ssn", type: "text", hidden: true },
+            { id: "sf2", name: "tags", type: "select", maxSelect: 3, values: ["a", "b", "c"], hidden: false },
+          ],
+          indexes: [],
+          listRule: null,
+        }
       : { id: name, name, type: name === "users" ? "auth" : "base", fields: [], indexes: [], listRule: null };
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify(body));
@@ -962,5 +973,72 @@ describe("audit regressions", () => {
     expect(validImport.error).toBe(false);
     expect(validImport.data.confirm_token).toBeTypeOf("string");
     expect(seen.some((line) => line.startsWith("POST ") || line.startsWith("PATCH "))).toBe(false);
+  });
+
+  it("requires confirmation when unhiding fields or narrowing field constraints", async () => {
+    const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_TOOLSETS: "core,schema" });
+    seen.length = 0;
+
+    const unhideField = await call("pb_field_update", {
+      collection: "secret_col",
+      field: "ssn",
+      data: { hidden: false },
+    });
+    expect(unhideField.error).toBe(false);
+    expect(unhideField.data.action).toBe("preview");
+    expect(unhideField.data.unhidden).toBe(true);
+    expect(unhideField.data.confirm_token).toBeTypeOf("string");
+
+    const shrinkSelect = await call("pb_field_update", {
+      collection: "secret_col",
+      field: "tags",
+      data: { maxSelect: 1 },
+    });
+    expect(shrinkSelect.error).toBe(false);
+    expect(shrinkSelect.data.action).toBe("preview");
+    expect(shrinkSelect.data.potentiallyDropsData).toBe(true);
+    expect(shrinkSelect.data.confirm_token).toBeTypeOf("string");
+
+    const renameOnly = await call("pb_field_update", {
+      collection: "secret_col",
+      field: "tags",
+      data: { name: "labels" },
+    });
+    expect(renameOnly.error).toBe(false);
+    expect(renameOnly.data?.confirm_token).toBeUndefined();
+
+    const unhideViaCollection = await call("pb_collection_update", {
+      collection: "secret_col",
+      data: {
+        fields: [
+          { id: "sf1", name: "ssn", type: "text", hidden: false },
+          { id: "sf2", name: "tags", type: "select", maxSelect: 3, values: ["a", "b", "c"], hidden: false },
+        ],
+      },
+    });
+    expect(unhideViaCollection.error).toBe(false);
+    expect(unhideViaCollection.data.unhiddenFields).toEqual(["ssn"]);
+    expect(unhideViaCollection.data.confirm_token).toBeTypeOf("string");
+
+    mockCollections = [{
+      id: "secret_col",
+      name: "secret_col",
+      type: "base",
+      fields: [{ id: "sf1", name: "ssn", type: "text", hidden: true }],
+    }];
+    try {
+      const unhideViaImport = await call("pb_schema_import", {
+        collections: [{
+          name: "secret_col",
+          fields: [{ id: "sf1", name: "ssn", type: "text", hidden: false }],
+        }],
+        dry_run: false,
+      });
+      expect(unhideViaImport.error).toBe(false);
+      expect(unhideViaImport.data.unhiddenFieldNames).toEqual(["secret_col.ssn"]);
+      expect(unhideViaImport.data.confirm_token).toBeTypeOf("string");
+    } finally {
+      mockCollections = [];
+    }
   });
 });
