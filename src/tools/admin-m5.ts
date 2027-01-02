@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { openAsBlob } from "node:fs";
+import { existsSync, openAsBlob } from "node:fs";
 import { mkdir, realpath } from "node:fs/promises";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
@@ -37,18 +37,6 @@ async function dataRoot(config: AppConfig): Promise<string> {
   if (!config.dataDir) throw new Error("PB_MCP_DATA_DIR is required for M5 backup file operations.");
   await mkdir(config.dataDir, { recursive: true });
   return realpath(config.dataDir);
-}
-
-async function allowedWrite(
-  config: AppConfig,
-  path: string,
-  contents: AsyncIterable<Uint8Array> | Uint8Array,
-  overwrite: boolean,
-): Promise<string> {
-  const root = await dataRoot(config);
-  const resolved = await prepareWritePath(root, path, "Destination must resolve inside PB_MCP_DATA_DIR.");
-  await writeContents(resolved, contents, overwrite);
-  return await realpath(resolved);
 }
 
 export function registerAdminTools(
@@ -427,17 +415,29 @@ export function registerAdminTools(
   server.registerTool(
     "pb_cron_run",
     {
-      description: "Run a registered PocketBase cron job immediately.",
+      description: "Preview and run a registered PocketBase cron job immediately. Requires admin mode and confirmation.",
       inputSchema: z.object({
         instance: instanceInput,
         jobId: z.string().min(1).max(255),
+        confirm_token: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: writeAnnotations,
     },
-    async ({ instance, jobId }) => {
+    async ({ instance, jobId, confirm_token }) => {
       try {
         const { name, client } = instanceClient(clients, instance, "admin");
+        const pending = await requireConfirmation({
+          stateDir: config.stateDir,
+          secret: config.confirmationSecret,
+          token: confirm_token,
+          instance: name,
+          action: "pb_cron_run",
+          args: { jobId },
+          preview: { jobId },
+          message: "Cron job run preview; call again with confirm_token.",
+        });
+        if (pending) return pending;
         return auditedWrite(config, client, name, "pb_cron_run", { jobId }, () =>
           client.pb.crons.run(jobId));
       } catch (error) {
@@ -542,28 +542,50 @@ export function registerAdminTools(
   server.registerTool(
     "pb_backup_download",
     {
-      description: "Download a backup into PB_MCP_DATA_DIR using a temporary internal file token.",
+      description: "Download a backup into PB_MCP_DATA_DIR using a temporary internal file token. Overwriting an existing file requires confirmation.",
       inputSchema: z.object({
         instance: instanceInput,
         key: z.string().min(1).max(255),
         destinationPath: z.string().min(1).max(4096),
         overwrite: z.boolean().default(false),
+        confirm_token: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: writeAnnotations,
     },
-    async ({ instance, key, destinationPath, overwrite }) => {
+    async ({ instance, key, destinationPath, overwrite, confirm_token }) => {
       try {
         const { name, client } = instanceClient(clients, instance, "admin");
         if (key.includes("/") || key.includes("\\") || key.includes("\0")) {
           throw new Error("Backup key must be a single safe filename.");
         }
+        const root = await dataRoot(config);
+        const resolved = await prepareWritePath(root, destinationPath, "Destination must resolve inside PB_MCP_DATA_DIR.");
+        const exists = existsSync(resolved);
+        if (exists && !overwrite) {
+          throw new Error(`Refusing to overwrite existing file "${resolved}".`);
+        }
+        if (exists && overwrite) {
+          const pending = await requireConfirmation({
+            stateDir: config.stateDir,
+            secret: config.confirmationSecret,
+            token: confirm_token,
+            instance: name,
+            action: "pb_backup_download",
+            args: { key, destinationPath: resolved, overwrite },
+            preview: { key, destinationPath: resolved, wouldOverwrite: true },
+            message: "Backup download overwrite preview; call again with confirm_token.",
+          });
+          if (pending) return pending;
+        } else if (confirm_token) {
+          throw new Error("confirm_token is only accepted when overwriting an existing backup file.");
+        }
         const token = await client.read(() => client.pb.files.getToken());
         const url = client.pb.backups.getDownloadURL(token, key);
         const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
         if (!response.ok) throw new Error(`PocketBase backup download returned HTTP ${response.status}.`);
-        const output = await allowedWrite(config, destinationPath, response.body ?? new Uint8Array(), overwrite);
-        return toolResult(`Backup downloaded (instance "${name}")`, { key, path: output });
+        await writeContents(resolved, response.body ?? new Uint8Array(), overwrite);
+        return toolResult(`Backup downloaded (instance "${name}")`, { key, path: await realpath(resolved) });
       } catch (error) {
         return toolError(errorMessage(error));
       }

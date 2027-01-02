@@ -801,4 +801,51 @@ describe("audit regressions", () => {
     expect(confirmed.error).toBe(false);
     expect(seen.some((line) => line.includes("dry-run-view"))).toBe(true);
   });
+
+  it("requires confirmation for pb_cron_run, overwriting pb_backup_download, and auth credential updates", async () => {
+    const { writeFile } = await import("node:fs/promises");
+    const dataDir = await mkdtemp(join(stateDir, "f7-confirm-"));
+    await writeFile(join(dataDir, "existing.zip"), "old");
+    const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_DATA_DIR: dataDir });
+    seen.length = 0;
+
+    const cronPreview = await call("pb_cron_run", { jobId: "__pbLogsCleanup__" });
+    expect(cronPreview.error).toBe(false);
+    expect(cronPreview.data.action).toBe("preview");
+    expect(cronPreview.data.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.includes("/api/crons/"))).toBe(false);
+
+    const overwritePreview = await call("pb_backup_download", {
+      key: "backup.zip",
+      destinationPath: "existing.zip",
+      overwrite: true,
+    });
+    expect(overwritePreview.error).toBe(false);
+    expect(overwritePreview.data.action).toBe("preview");
+    expect(overwritePreview.data.confirm_token).toBeTypeOf("string");
+
+    const userNameUpdate = await call("pb_user_update", {
+      collection: "users",
+      id: "u1",
+      data: { name: "Alice" },
+    });
+    expect(userNameUpdate.error).toBe(false);
+    expect(userNameUpdate.data?.confirm_token).toBeUndefined();
+
+    const userPassPreview = await call("pb_user_update", {
+      collection: "users",
+      id: "u1",
+      data: { password: "new-password-123", passwordConfirm: "new-password-123" },
+    });
+    expect(userPassPreview.error).toBe(false);
+    expect(userPassPreview.data.confirm_token).toBeTypeOf("string");
+
+    const recordEmailPreview = await call("pb_record_update", {
+      collection: "users",
+      id: "u1",
+      data: { email: "new@example.invalid" },
+    });
+    expect(recordEmailPreview.error).toBe(false);
+    expect(recordEmailPreview.data.confirm_token).toBeTypeOf("string");
+  });
 });

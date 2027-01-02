@@ -4,7 +4,7 @@ A safety-first Model Context Protocol (MCP) server for inspecting, developing, a
 
 It exposes **84 tools, 4 live resources, and 6 workflow prompts** with defense-in-depth guardrails:
 - **Read-only by default** (`readonly` mode, minimal `core,schema,records` toolsets enabled out of the box).
-- **Two-step HMAC confirmation tokens** for destructive mutations, schema/rule exposure, SQL queries, and mutating custom routes.
+- **Two-step HMAC confirmation tokens** for destructive mutations, schema/rule exposure, SQL queries, and mutating custom routes (protects against model mistakes and argument drift; not a substitute for human approval in your MCP client).
 - **Automatic pre-destructive backups** before risky schema changes (`pb_collection_delete`, `pb_collection_truncate`, `pb_field_remove`, destructive `pb_field_update`, `pb_index_remove`, `pb_schema_import`).
 - **Sensitive field & data protection**: hidden/secret fields are blocked in filters/sorts, redacted from tool/resource outputs and exports, and file access is sandboxed to `PB_MCP_DATA_DIR`.
 - **Tamper-evident JSONL audit log** (`audit.jsonl`) recording mutations and policy denials.
@@ -624,8 +624,12 @@ docker run --rm \
 - Keep `PB_MCP_CONFIRMATION_SECRET` and `PB_MCP_STATE_DIR` private and stable.
   Every attempted mutation and policy denial is appended to
   `PB_MCP_STATE_DIR/audit.jsonl` with secret-like arguments redacted.
-- Confirmation tokens protect against accidental mistakes, not a hostile agent:
-  the MCP client approval prompt and `PB_MCP_MODE` remain the security boundary.
+- **Confirmation tokens are not human approval:** `confirm_token` is returned to
+  the model to bind a preview to exact arguments and prevent accidental mistakes.
+  The model itself can send `confirm_token` back, so require manual tool-call
+  approval in your MCP client (and MCP elicitation where supported) for SQL,
+  code generation (`pb_migration_create`, `pb_hook_scaffold`), backup restores,
+  deletes, and credential updates, alongside `PB_MCP_MODE`.
 - `pb_user_impersonate` and `pb_settings_generate_apple_secret` are the only
   tools that return credentials intentionally; treat their outputs as sensitive.
 - HTTP transport binds loopback only and validates `Host`, `Origin`, and bearer auth.

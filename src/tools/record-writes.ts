@@ -20,6 +20,7 @@ import {
   destructiveAnnotations,
   errorMessage,
   instanceClient,
+  requiresAuthUpdateConfirmation,
   sourceFile,
   toolError,
   writeAnnotations,
@@ -618,7 +619,7 @@ export function registerRecordWriteTools(
       try {
         const { name, client } = instanceClient(clients, instance);
         const resolved = await writableCollection(client, collection);
-        if (resolved.name === "_superusers") {
+        if (requiresAuthUpdateConfirmation(resolved, data)) {
           const pending = await requireConfirmation({
             stateDir: config.stateDir,
             secret: config.confirmationSecret,
@@ -627,11 +628,13 @@ export function registerRecordWriteTools(
             action: "pb_record_update",
             args: { collection: resolved.name, id, data },
             preview: { collection: resolved.name, id, fields: Object.keys(data).sort() },
-            message: "Superuser record update preview; call again with confirm_token.",
+            message: resolved.name === "_superusers"
+              ? "Superuser record update preview; call again with confirm_token."
+              : "Auth record credential/email update preview; call again with confirm_token.",
           });
           if (pending) return pending;
         } else if (confirm_token) {
-          throw new Error("confirm_token is only accepted for _superusers writes.");
+          throw new Error("confirm_token is only accepted for _superusers or auth-credential updates.");
         }
         return auditedWrite(config, client, name, "pb_record_update", { collection: resolved.name, id, data }, async () =>
           stripHiddenRecordFields(

@@ -17,6 +17,7 @@ import {
   errorMessage,
   instanceClient,
   readAnnotations,
+  requiresAuthUpdateConfirmation,
   sourceFile,
   toolError,
   writeAnnotations,
@@ -170,7 +171,7 @@ export function registerAuthRulesFileTools(
         try {
           const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
-          if (resolved.name === "_superusers") {
+          if (requiresAuthUpdateConfirmation(resolved, data)) {
             const pending = await requireConfirmation({
               stateDir: config.stateDir,
               secret: config.confirmationSecret,
@@ -179,11 +180,13 @@ export function registerAuthRulesFileTools(
               action: "pb_user_update",
               args: { collection: resolved.name, id, data },
               preview: { collection: resolved.name, id, fields: Object.keys(data).sort() },
-              message: "Superuser update preview; call again with confirm_token.",
+              message: resolved.name === "_superusers"
+                ? "Superuser update preview; call again with confirm_token."
+                : "Auth user credential/email update preview; call again with confirm_token.",
             });
             if (pending) return pending;
           } else if (confirm_token) {
-            throw new Error("confirm_token is only accepted for _superusers writes.");
+            throw new Error("confirm_token is only accepted for _superusers or auth-credential updates.");
           }
           return auditedWrite(config, client, name, "pb_user_update", { collection: resolved.name, id, data }, async () =>
             stripHiddenRecordFields(

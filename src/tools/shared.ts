@@ -98,3 +98,28 @@ export async function sourceFile(root: string, path: string) {
   if (!info.isFile()) throw new Error("Source path is not a regular file.");
   return { resolved, size: info.size };
 }
+
+const SENSITIVE_AUTH_UPDATE_FIELDS = new Set([
+  "password",
+  "passwordconfirm",
+  "oldpassword",
+  "email",
+  "emailvisibility",
+  "verified",
+  "tokenkey",
+]);
+
+/**
+ * Returns true when updating an auth collection modifies credentials/email/verification
+ * or targets `_superusers`.
+ */
+export function requiresAuthUpdateConfirmation(
+  collection: { name: string; type?: string },
+  data: Record<string, unknown>,
+): boolean {
+  if (collection.name === "_superusers") return true;
+  if (collection.type !== "auth") return false;
+  return Object.keys(data).some((key) =>
+    SENSITIVE_AUTH_UPDATE_FIELDS.has(key.toLowerCase()),
+  );
+}
