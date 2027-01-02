@@ -19,6 +19,18 @@ const seenPaths: string[] = [];
 
 const collectionsPayload = () => [
   {
+    id: "pbc_3142635823",
+    name: "_superusers",
+    type: "auth",
+    system: true,
+    fields: [
+      { id: "su1", name: "email", type: "email", hidden: false },
+      { id: "su2", name: "password", type: "password", hidden: true },
+      { id: "su3", name: "tokenKey", type: "text", hidden: true },
+    ],
+    indexes: [],
+  },
+  {
     id: "col_users",
     name: "users",
     type: "auth",
@@ -38,7 +50,9 @@ const collectionsPayload = () => [
       { id: "p2", name: "status", type: "text", hidden: false },
       { id: "p3", name: "author", type: "relation", collectionId: "col_users", hidden: false },
       { id: "p4", name: "internalCode", type: "text", hidden: true },
-      ...(extraHiddenOnPosts ? [{ id: "p5", name: "notes", type: "text", hidden: true }] : []),
+      { id: "p5", name: "notes", type: "text", hidden: extraHiddenOnPosts },
+      { id: "p6", name: "secretOwner", type: "relation", collectionId: "col_users", hidden: true },
+      { id: "p7", name: "meta", type: "json", hidden: false },
     ],
     indexes: [],
   },
@@ -58,15 +72,17 @@ beforeAll(async () => {
     if (path.startsWith("/api/collections/")) {
       const rest = path.slice("/api/collections/".length);
       if (rest.endsWith("/records")) {
-        const colName = rest.split("/")[0]!;
+        const colName = rest.split("/")[0]!.toLowerCase();
         const items = colName === "posts"
           ? [{
               id: "p1",
               title: "Hello",
               status: "published",
               internalCode: "secret-internal",
+              secretOwner: "u1",
               expand: {
                 author: { id: "u1", name: "Alice", ssn: "123-45-6789", password: "hash" },
+                secretOwner: { id: "u1", name: "Alice", ssn: "123-45-6789", password: "hash" },
               },
             }]
           : [];
@@ -74,7 +90,7 @@ beforeAll(async () => {
         return;
       }
       if (rest.includes("/records/")) {
-        const colName = rest.split("/")[0]!;
+        const colName = rest.split("/")[0]!.toLowerCase();
         if (colName === "users") {
           res.end(JSON.stringify({ id: "u1", name: "Alice", ssn: "123-45-6789", password: "hash" }));
           return;
@@ -83,12 +99,17 @@ beforeAll(async () => {
           id: "p1",
           title: "Hello",
           internalCode: "secret-internal",
-          expand: { author: { id: "u1", name: "Alice", ssn: "123-45-6789" } },
+          secretOwner: "u1",
+          expand: {
+            author: { id: "u1", name: "Alice", ssn: "123-45-6789" },
+            secretOwner: { id: "u1", name: "Alice", ssn: "123-45-6789" },
+          },
         }));
         return;
       }
       const key = rest.split("/")[0]!;
-      const col = collectionsPayload().find((c) => c.name === key || c.id === key);
+      const lowerKey = key.toLowerCase();
+      const col = collectionsPayload().find((c) => c.name.toLowerCase() === lowerKey || c.id === key);
       res.end(JSON.stringify(col ?? { id: key, name: key, type: "base", fields: [] }));
       return;
     }
@@ -139,12 +160,22 @@ describe("filter & sort field exposure guard", () => {
     ["posts", { filter: "author.ssn:lower ~ '123'" }],
     ["posts", { filter: "internalCode = 'abc'" }],
     ["posts", { filter: "@collection.users.password >= 'a'" }],
+    ["posts", { filter: "@collection.users:u.ssn != ''" }],
+    ["posts", { filter: "@collection.USERS:u.ssn != ''" }],
+    ["posts", { filter: "@collection._superusers:x.password >= '$2a$'" }],
+    ["posts", { filter: "@collection._superusers:x.tokenKey != ''" }],
+    ["Posts", { filter: "internalCode = 'abc'" }],
+    ["Posts", { sort: "-internalCode" }],
+    ["Users", { filter: "ssn != ''" }],
     ["users", { filter: "posts_via_author.internalCode != ''" }],
+    ["users", { filter: "Posts_via_author.internalCode != ''" }],
+    ["posts", { filter: "meta.secret = 'x'" }],
     ["posts", { filter: "title = 'foo \\\\' && internalCode != ''" }],
     ["posts", { filter: "id != '' // '\n && internalCode >= 'a'" }],
     ["posts", { filter: "title = '\"' || internalCode >= \"a\" || title = '\"'" }],
     ["users", { sort: "-password" }],
     ["posts", { sort: "title,-author.password" }],
+    ["posts", { sort: "@collection.users:u.ssn" }],
     ["posts", { sort: "+internalCode" }],
   ])("rejects sensitive/hidden reference in %s (%j)", async (collection, opts) => {
     const client = new PocketBaseClient({ url, mode: "admin", token: jwt });
@@ -158,9 +189,27 @@ describe("filter & sort field exposure guard", () => {
     ["posts", { filter: "title = 'password' && status = {:password}" }],
     ["posts", { filter: "title = 'foo \\' && password != 1'" }],
     ["posts", { filter: "author.name ~ 'alice'", sort: "@random" }],
+    ["posts", { filter: "meta.role = 'editor'" }],
   ])("allows non-hidden references in %s (%j)", async (collection, opts) => {
     const client = new PocketBaseClient({ url, mode: "admin", token: jwt });
     await expect(assertNoSensitiveFieldReferences(client, collection, opts)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["unknown_collection", { filter: "title = 'x'" }],
+    ["posts", { filter: "nonexistent = 'x'" }],
+    ["posts", { filter: "title.sub = 'x'" }],
+    ["posts", { filter: "author.nonexistent = 'x'" }],
+    ["posts", { filter: "@collection.missing.title = 'x'" }],
+    ["posts", { filter: "@collection.users" }],
+    ["posts", { filter: "@unknownMacro.field = 'x'" }],
+    ["users", { filter: "missing_via_author.title = 'x'" }],
+    ["users", { filter: "posts_via_missing.title = 'x'" }],
+  ])("rejects unresolvable collection or path in %s (%j)", async (collection, opts) => {
+    const client = new PocketBaseClient({ url, mode: "admin", token: jwt });
+    await expect(assertNoSensitiveFieldReferences(client, collection, opts)).rejects.toThrow(
+      /cannot resolve/i,
+    );
   });
 
   it("blocks hidden/secret filter and sort across all 6 record tools", async () => {
@@ -172,6 +221,9 @@ describe("filter & sort field exposure guard", () => {
       ["pb_records_list", { collection: "users", sort: "-password" }],
       ["pb_record_first", { collection: "users", filter: "'$2a$' <= password" }],
       ["pb_records_count", { collection: "users", filter: "password:length > 0" }],
+      ["pb_records_count", { collection: "posts", filter: "@collection._superusers:x.password >= '$2a$'" }],
+      ["pb_records_count", { collection: "Users", filter: "ssn != ''" }],
+      ["pb_records_list", { collection: "Posts", sort: "-internalCode" }],
       ["pb_records_export", { collection: "posts", outputPath: "out.json", filter: "internalCode = 'x'" }],
       ["pb_records_export", { collection: "users", outputPath: "out.json", sort: "-password" }],
       ["pb_records_bulk_update", { collection: "users", filter: "password ?= 'x'", data: { name: "y" } }],
@@ -225,28 +277,41 @@ describe("filter & sort field exposure guard", () => {
     }
   });
 
-  it("blocks filtering or sorting _superusers in readonly mode", async () => {
+  it("blocks filtering or sorting _superusers in readonly mode (including case and alias variants)", async () => {
     const client = new PocketBaseClient({ url, mode: "readonly", token: jwt });
     await expect(
       assertNoSensitiveFieldReferences(client, "_superusers", { filter: "id != ''" }),
     ).rejects.toThrow(/readonly/i);
     await expect(
+      assertNoSensitiveFieldReferences(client, "_SUPERUSERS", { filter: "id != ''" }),
+    ).rejects.toThrow(/readonly/i);
+    await expect(
       assertNoSensitiveFieldReferences(client, "posts", { filter: "@collection._superusers.id != ''" }),
+    ).rejects.toThrow(/readonly/i);
+    await expect(
+      assertNoSensitiveFieldReferences(client, "posts", { filter: "@collection._SUPERUSERS:x.password >= '$2a$'" }),
+    ).rejects.toThrow(/readonly/i);
+    await expect(
+      assertNoSensitiveFieldReferences(client, "posts", { filter: "@collection._superusers:x.password >= '$2a$'" }),
     ).rejects.toThrow(/readonly/i);
   });
 
-  it("strips schema hidden fields from record reads, expanded relations, and exports", async () => {
+  it("strips schema hidden fields (including hidden expand relations and altered collection casing)", async () => {
     const dataDir = await mkdtemp(join(stateDir, "hidden-strip-"));
     const call = await connect(dataDir);
 
-    const userGot = await call("pb_record_get", { collection: "users", id: "u1" });
+    const userGot = await call("pb_record_get", { collection: "Users", id: "u1" });
     expect(userGot.error).toBe(false);
     expect(userGot.data).toEqual({ id: "u1", name: "Alice" });
     expect(userGot.text).not.toContain("123-45-6789");
 
-    const postList = await call("pb_records_list", { collection: "posts", expand: "author" });
+    const postList = await call("pb_records_list", { collection: "Posts", expand: "author,secretOwner" });
     expect(postList.error).toBe(false);
-    expect(postList.data).toMatchObject({
+    expect(postList.data).toEqual({
+      page: 1,
+      perPage: 30,
+      totalItems: 1,
+      totalPages: 1,
       items: [{
         id: "p1",
         title: "Hello",
@@ -255,20 +320,23 @@ describe("filter & sort field exposure guard", () => {
       }],
     });
     expect(postList.text).not.toContain("secret-internal");
+    expect(postList.text).not.toContain("secretOwner");
     expect(postList.text).not.toContain("123-45-6789");
 
-    const postFirst = await call("pb_record_first", { collection: "posts", filter: "status = 'published'" });
+    const postFirst = await call("pb_record_first", { collection: "Posts", filter: "status = 'published'" });
     expect(postFirst.error).toBe(false);
     expect(postFirst.text).not.toContain("secret-internal");
+    expect(postFirst.text).not.toContain("secretOwner");
     expect(postFirst.text).not.toContain("123-45-6789");
 
     const exported = await call("pb_records_export", {
-      collection: "posts",
+      collection: "Posts",
       outputPath: "posts.json",
     });
     expect(exported.error).toBe(false);
     const exportText = await readFile(join(dataDir, "posts.json"), "utf8");
     expect(exportText).not.toContain("secret-internal");
+    expect(exportText).not.toContain("secretOwner");
     expect(exportText).not.toContain("123-45-6789");
   });
 });

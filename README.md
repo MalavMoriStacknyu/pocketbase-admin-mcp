@@ -51,14 +51,14 @@ It exposes **84 tools, 4 live resources, and 6 workflow prompts** with defense-i
    node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    ```
 
-3. **Add `pocketbase-admin-mcp` to your client's `mcp.json`** using `npx -y pocketbase-admin-mcp` (see examples below).
+3. **Add `pocketbase-admin-mcp` to your client's `mcp.json`** using `npx -y pocketbase-admin-mcp@0.2.2` (pinning a version is recommended; the npm package name is `pocketbase-admin-mcp`, while its installed CLI binary is `pocketbase-mcp`).
 4. **Windows path note:** In `mcp.json` on Windows, use forward slashes (`C:/Users/you/pb-mcp-data`) or escaped backslashes (`C:\\Users\\you\\pb-mcp-data`). `PB_MCP_STATE_DIR` defaults to `~/.local/state/pocketbase-mcp` (`%USERPROFILE%\.local\state\pocketbase-mcp` on Windows).
 
 ### Package CLI usage
 
 ```sh
 # Read-only inspection against local PocketBase
-npx -y pocketbase-admin-mcp
+npx -y pocketbase-admin-mcp@0.2.2
 ```
 
 Run in `write` or `admin` mode only with a persistent `PB_MCP_CONFIRMATION_SECRET` and `PB_MCP_STATE_DIR`:
@@ -378,12 +378,14 @@ rejected, and every request requires `Authorization: Bearer <PB_MCP_HTTP_TOKEN>`
 
 Record filters support PocketBase `{:placeholder}` parameters through
 `filterParams`; `filter` and `sort` reject references to hidden or secret-named
-fields (including after `filterParams` substitution and across `//` comments)
-across record queries, exports, and bulk operations, and `readonly` mode blocks
-filtering or sorting `_superusers`. Schema `hidden: true` fields are stripped
-from record responses (including `expand`) and exports; other secret-like
-fields are redacted, marked as untrusted data, and bounded to about 50,000
-characters.
+fields (including case-insensitive collection names, `@collection` alias
+modifiers, relation/back-relation traversals, `filterParams` substitution, `//`
+comments, and unresolvable collections or paths) across record queries, exports,
+and bulk operations, and `readonly` mode blocks filtering or sorting
+`_superusers`. Schema `hidden: true` fields are stripped from record responses
+(including `expand` and expanded hidden relation fields) and exports; other
+secret-like fields are redacted, marked as untrusted data, and bounded to about
+50,000 characters.
 
 ### Record operations
 
@@ -605,8 +607,8 @@ When building a custom PocketBase server in Go (`v0.43+`):
   Set a persistent 32+ character `PB_MCP_CONFIRMATION_SECRET` (and stable `PB_MCP_STATE_DIR`) in your `mcp.json` `env`. First call returns a preview and `confirm_token`; pass that token back in a second call with identical arguments.
 - **Remote PocketBase URL or write mode rejected at startup:**
   Non-loopback servers must use `https://`, and non-loopback instances in `write` or `admin` mode additionally require `PB_MCP_ALLOW_REMOTE_WRITES=true`.
-- **Filter or sort rejected for a hidden or secret-named field:**
-  Record queries, exports, and bulk operations block filters and sorts referencing hidden schema fields (`hidden: true`) or secret-like names (`password`, `token`, `secret`, etc.) to prevent inference attacks.
+- **Filter or sort rejected for a hidden, secret-named, or unresolvable field:**
+  Record queries, exports, and bulk operations block filters and sorts referencing hidden schema fields (`hidden: true`), secret-like names (`password`, `token`, `secret`, etc.), or unresolvable collections and field paths to prevent inference attacks.
 - **`pb_types_generate` / `pb_records_export` / file tools complain about `PB_MCP_DATA_DIR` or reserved folders:**
   Point `PB_MCP_DATA_DIR` at a dedicated MCP directory *outside* your PocketBase `pb_data`, `pb_hooks`, and `pb_migrations` folders when writing files locally (`pb_types_generate` and `pb_go_migration_generate` can also omit `outputPath` to return code inline).
 

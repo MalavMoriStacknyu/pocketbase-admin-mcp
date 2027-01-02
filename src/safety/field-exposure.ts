@@ -3,6 +3,27 @@ import type { PocketBaseClient } from "../pb/client.js";
 import { isSecretKey } from "../util/output.js";
 
 const FILTER_LITERALS = new Set(["true", "false", "null"]);
+const BUILTIN_SAFE_FIELDS = new Set(["id", "created", "updated", "collectionId", "collectionName"]);
+const KNOWN_AT_MACROS = new Set([
+  "@now",
+  "@second",
+  "@minute",
+  "@hour",
+  "@weekday",
+  "@day",
+  "@month",
+  "@year",
+  "@yesterday",
+  "@tomorrow",
+  "@todayStart",
+  "@todayEnd",
+  "@monthStart",
+  "@monthEnd",
+  "@yearStart",
+  "@yearEnd",
+  "@rowid",
+  "@random",
+]);
 const FILTER_PATH_REGEX =
   /(?<![A-Za-z0-9_.:])(@?[A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)*(?:\.[A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)*)*)/g;
 
@@ -102,14 +123,23 @@ function inspectPath(
   let index = 0;
 
   if (parts[0]?.startsWith("@")) {
-    if (parts[0] === "@collection" && parts.length >= 3) {
+    if (parts[0] === "@collection") {
+      if (parts.length < 3) {
+        throw new Error(`Cannot resolve filter or sort path "${cleaned}".`);
+      }
       const target = parts[1]!.replace(/:.*$/, "");
       current = findCollection(byKey, target);
       if (readonlyMode && (target.toLowerCase() === "_superusers" || current?.name === "_superusers")) {
         throw new Error('Filtering or sorting "_superusers" is not permitted in readonly mode.');
       }
+      if (!current) {
+        throw new Error(`Cannot resolve collection "${target}" in filter or sort path "${cleaned}".`);
+      }
       index = 2;
-    } else {
+    } else if (parts[0] === "@request") {
+      if (parts.length < 2) {
+        throw new Error(`Cannot resolve filter or sort path "${cleaned}".`);
+      }
       for (const rawSegment of parts.slice(1)) {
         const segment = rawSegment.replace(/:.*$/, "");
         if (isSecretKey(segment)) {
@@ -117,6 +147,16 @@ function inspectPath(
         }
       }
       return;
+    } else if (parts.length === 1 && KNOWN_AT_MACROS.has(parts[0]!)) {
+      return;
+    } else {
+      for (const rawSegment of parts.slice(1)) {
+        const segment = rawSegment.replace(/:.*$/, "");
+        if (isSecretKey(segment)) {
+          throw new Error(`Filter or sort cannot reference sensitive or hidden field "${cleaned}".`);
+        }
+      }
+      throw new Error(`Cannot resolve filter or sort path "${cleaned}".`);
     }
   }
 
@@ -126,7 +166,9 @@ function inspectPath(
     if (isSecretKey(segment)) {
       throw new Error(`Filter or sort cannot reference sensitive or hidden field "${cleaned}".`);
     }
-    if (!current) continue;
+    if (!current) {
+      throw new Error(`Cannot resolve filter or sort path "${cleaned}".`);
+    }
 
     const field = current.fields?.find((item) => item.name === segment);
     if (field) {
@@ -136,21 +178,48 @@ function inspectPath(
       if (index < parts.length - 1) {
         if (field.type === "relation") {
           const targetId = relationCollectionId(field);
-          current = targetId ? byKey.get(targetId) : undefined;
+          const target = targetId ? byKey.get(targetId) : undefined;
+          if (!target) {
+            throw new Error(`Cannot resolve relation target in filter or sort path "${cleaned}".`);
+          }
+          current = target;
+        } else if (field.type === "json") {
+          for (const rawSub of parts.slice(index + 1)) {
+            const subSegment = rawSub.replace(/:.*$/, "");
+            if (isSecretKey(subSegment)) {
+              throw new Error(`Filter or sort cannot reference sensitive or hidden field "${cleaned}".`);
+            }
+          }
+          return;
         } else {
-          current = undefined;
+          throw new Error(`Cannot resolve filter or sort path "${cleaned}".`);
         }
       }
       continue;
     }
 
     const viaMatch = /^(.+)_via_([A-Za-z0-9_]+)$/.exec(segment);
-    if (viaMatch && index < parts.length - 1) {
-      current = findCollection(byKey, viaMatch[1]!);
+    if (viaMatch) {
+      const targetCollection = findCollection(byKey, viaMatch[1]!);
+      if (!targetCollection) {
+        throw new Error(`Cannot resolve collection "${viaMatch[1]!}" in filter or sort path "${cleaned}".`);
+      }
+      const viaField = targetCollection.fields?.find((item) => item.name === viaMatch[2]!);
+      if (viaField && (viaField.hidden === true || isSecretKey(viaField.name))) {
+        throw new Error(`Filter or sort cannot reference sensitive or hidden field "${cleaned}".`);
+      }
+      if (!viaField || viaField.type !== "relation" || relationCollectionId(viaField) !== current.id) {
+        throw new Error(`Cannot resolve back-relation in filter or sort path "${cleaned}".`);
+      }
+      current = targetCollection;
       continue;
     }
 
-    current = undefined;
+    if (index === parts.length - 1 && BUILTIN_SAFE_FIELDS.has(segment)) {
+      continue;
+    }
+
+    throw new Error(`Cannot resolve filter or sort path "${cleaned}".`);
   }
 }
 
@@ -172,14 +241,17 @@ export async function assertNoSensitiveFieldReferences(
   if (paths.length === 0) return;
 
   let byKey = await client.getCollectionMap();
-  if (!byKey.has(collectionName)) {
+  if (!findCollection(byKey, collectionName)) {
     client.invalidateCollectionsCache();
     byKey = await client.getCollectionMap();
   }
   const startCollection = findCollection(byKey, collectionName);
   const readonlyMode = client.config.mode === "readonly";
-  if (readonlyMode && (collectionName === "_superusers" || startCollection?.name === "_superusers")) {
+  if (readonlyMode && (collectionName.toLowerCase() === "_superusers" || startCollection?.name === "_superusers")) {
     throw new Error('Filtering or sorting "_superusers" is not permitted in readonly mode.');
+  }
+  if (!startCollection) {
+    throw new Error(`Cannot resolve collection "${collectionName}" for filter or sort inspection.`);
   }
 
   for (const path of paths) {
@@ -255,7 +327,7 @@ async function collectionMapFor(
   collectionName: string,
 ): Promise<Map<string, CollectionModel>> {
   let byKey = await client.getCollectionMap();
-  if (!byKey.has(collectionName) && byKey.size > 0) {
+  if (!findCollection(byKey, collectionName) && byKey.size > 0) {
     client.invalidateCollectionsCache();
     byKey = await client.getCollectionMap();
   }
@@ -313,7 +385,7 @@ export async function stripHiddenBatchFields<T>(
   return result.map((entry, index) => {
     if (!isPlainRecord(entry) || !isPlainRecord(entry.body)) return entry;
     const name = Array.isArray(collectionNames) ? collectionNames[index] : collectionNames;
-    const collection = name ? byKey.get(name) : undefined;
+    const collection = name ? findCollection(byKey, name) : undefined;
     return {
       ...entry,
       body: stripRecordObject(byKey, collection, entry.body),
