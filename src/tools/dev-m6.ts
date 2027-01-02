@@ -10,7 +10,13 @@ import { appendAudit } from "../safety/audit.js";
 import { requireConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { isWithin, prepareWritePath, writeContents } from "../util/paths.js";
-import { generateTypeScriptTypes, isGeneratedHeader, type SchemaCollection } from "../util/typegen.js";
+import {
+  generateGoTypes,
+  generateTypeScriptTypes,
+  GO_KEYWORDS,
+  isGeneratedHeader,
+  type SchemaCollection,
+} from "../util/typegen.js";
 import {
   destructiveAnnotations,
   errorMessage,
@@ -185,28 +191,39 @@ export function registerDevTools(
   server.registerTool(
     "pb_types_generate",
     {
-      description: "Generate a TypeScript interface file from live PocketBase collections.",
+      description:
+        "Generate TypeScript (pocketbase-typegen style) or modern PocketBase Go types/proxies from live collections.",
       inputSchema: z.object({
         instance: instanceInput,
+        language: z.enum(["typescript", "go"]).default("typescript"),
+        packageName: z
+          .string()
+          .regex(/^[a-z][a-z0-9_]*$/, "Go package name must be lowercase alphanumeric/underscore.")
+          .refine((value) => !GO_KEYWORDS.has(value), "Go package name must not be a Go keyword.")
+          .default("models"),
+        goStyle: z.enum(["proxy", "struct", "both"]).default("proxy"),
         outputPath: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: writeAnnotations,
     },
-    async ({ instance, outputPath }) => {
+    async ({ instance, language, packageName, goStyle, outputPath }) => {
       try {
         const { name, client } = instanceClient(clients, instance);
         const collections = await client.read(() =>
           client.pb.collections.getFullList({ sort: "name" }));
         // SAFETY: SDK collection models have string `name` and plain JSON `fields`.
-        const source = generateTypeScriptTypes(collections as unknown as SchemaCollection[]);
+        const schema = collections as unknown as SchemaCollection[];
+        const source = language === "go"
+          ? generateGoTypes(schema, { packageName, style: goStyle })
+          : generateTypeScriptTypes(schema);
         if (outputPath) {
           const existing = await readIfExists(await resolveInside(config, outputPath));
           const result = await writeDevFile(
             config,
             name,
             "pb_types_generate",
-            { instance: name, outputPath },
+            { instance: name, language, ...(language === "go" ? { packageName, goStyle } : {}), outputPath },
             outputPath,
             source,
             // Only our own earlier output is replaced.
@@ -214,8 +231,9 @@ export function registerDevTools(
           );
           return result;
         }
-        return toolResult(`PocketBase TypeScript types (instance "${name}")`, {
-          filename: "pocketbase-types.ts",
+        return toolResult(`PocketBase ${language === "go" ? "Go" : "TypeScript"} types (instance "${name}")`, {
+          filename: language === "go" ? "pocketbase_types.go" : "pocketbase-types.ts",
+          language,
           source,
         });
       } catch (error) {

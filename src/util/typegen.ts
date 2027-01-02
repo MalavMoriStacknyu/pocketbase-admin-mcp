@@ -208,3 +208,210 @@ export function generateTypeScriptTypes(collections: SchemaCollection[]): string
 
   return lines.join("\n");
 }
+
+export type GoStyle = "proxy" | "struct" | "both";
+
+export const GO_KEYWORDS = new Set([
+  "break", "case", "chan", "const", "continue", "default", "defer", "else",
+  "fallthrough", "for", "func", "go", "goto", "if", "import", "interface",
+  "map", "package", "range", "return", "select", "struct", "switch", "type", "var",
+]);
+
+const RESERVED_PROXY_METHODS = new Set([
+  "Collection", "TableName", "IsNew", "Fresh", "Original", "PublicExport",
+  "ProxyRecord", "SetProxyRecord", "ValidateHook", "PostScan", "UnmarshalJSON", "MarshalJSON",
+]);
+
+interface GoFieldSpec {
+  goType: string;
+  getter: "GetString" | "GetInt" | "GetFloat" | "GetBool" | "GetDateTime" | "GetStringSlice" | "GetGeoPoint" | "Get";
+  usesTypes: boolean;
+}
+
+function goFieldSpec(field: SchemaField): GoFieldSpec {
+  switch (field.type) {
+    case "number":
+      return field.onlyInt === true
+        ? { goType: "int", getter: "GetInt", usesTypes: false }
+        : { goType: "float64", getter: "GetFloat", usesTypes: false };
+    case "bool":
+      return { goType: "bool", getter: "GetBool", usesTypes: false };
+    case "date":
+    case "autodate":
+      return { goType: "types.DateTime", getter: "GetDateTime", usesTypes: true };
+    case "geoPoint":
+      return { goType: "types.GeoPoint", getter: "GetGeoPoint", usesTypes: true };
+    case "json":
+      return { goType: "types.JSONRaw", getter: "Get", usesTypes: true };
+    case "text":
+    case "email":
+    case "url":
+    case "editor":
+    case "password":
+      return { goType: "string", getter: "GetString", usesTypes: false };
+    case "relation":
+    case "file":
+    case "select":
+      return Number(field.maxSelect) > 1
+        ? { goType: "[]string", getter: "GetStringSlice", usesTypes: false }
+        : { goType: "string", getter: "GetString", usesTypes: false };
+    default:
+      return { goType: "any", getter: "Get", usesTypes: false };
+  }
+}
+
+/**
+ * Generates modern PocketBase Go (`v0.23+` / `v0.43+`) constants, `core.BaseRecordProxy`
+ * wrappers, and/or JSON DTO structs from live PocketBase collections.
+ */
+export function generateGoTypes(
+  collections: SchemaCollection[],
+  options?: { packageName?: string; style?: GoStyle },
+): string {
+  const packageName = options?.packageName ?? "models";
+  if (!/^[a-z][a-z0-9_]*$/.test(packageName) || GO_KEYWORDS.has(packageName)) {
+    throw new Error(`Invalid Go package name "${packageName}".`);
+  }
+  const style: GoStyle = options?.style ?? "proxy";
+  const includeProxy = style === "proxy" || style === "both";
+  const includeStruct = style === "struct" || style === "both";
+
+  const usedTypes = new Set<string>();
+  const usedConsts = new Set<string>();
+  const entries = collections.map((collection) => ({
+    collection,
+    pascalName: uniqueIdentifier(toPascalIdentifier(collection.name, "Collection"), usedTypes),
+  }));
+
+  let usesCore = false;
+  let usesTypes = false;
+  const bodyLines: string[] = [];
+
+  for (const { collection, pascalName } of entries) {
+    const colConst = uniqueIdentifier(`Collection${pascalName}`, usedConsts);
+    bodyLines.push(`const ${colConst} = ${JSON.stringify(collection.name)}`);
+    bodyLines.push("");
+
+    const allFields = (collection.fields ?? []).filter((field) => {
+      if (typeof field.name !== "string") return false;
+      if (field.name === "id" || field.name === "tokenKey") return false;
+      return true;
+    });
+
+    const idFieldConst = uniqueIdentifier(`${pascalName}FieldId`, usedConsts);
+    const fieldConsts = new Map<SchemaField, string>();
+    const fieldMethodNames = new Map<SchemaField, string>();
+    const usedFieldMethods = new Set<string>(["Id"]);
+
+    bodyLines.push("const (");
+    bodyLines.push(`\t${idFieldConst} = "id"`);
+    for (const field of allFields) {
+      const rawName = String(field.name);
+      const pascalField = toPascalIdentifier(rawName, "Field");
+      const fieldConst = uniqueIdentifier(`${pascalName}Field${pascalField}`, usedConsts);
+      fieldConsts.set(field, fieldConst);
+      bodyLines.push(`\t${fieldConst} = ${JSON.stringify(rawName)}`);
+
+      const baseMethod = RESERVED_PROXY_METHODS.has(pascalField) ? `${pascalField}Value` : pascalField;
+      fieldMethodNames.set(field, uniqueIdentifier(baseMethod, usedFieldMethods));
+    }
+    bodyLines.push(")");
+    bodyLines.push("");
+
+    for (const field of allFields) {
+      if (field.type !== "select") continue;
+      const values = selectValues(field);
+      if (values.length === 0) continue;
+      const pascalField = toPascalIdentifier(String(field.name), "Field");
+      bodyLines.push("const (");
+      for (const value of values) {
+        const optionConst = uniqueIdentifier(
+          `${pascalName}${pascalField}${toPascalIdentifier(value, "Option")}`,
+          usedConsts,
+        );
+        bodyLines.push(`\t${optionConst} = ${JSON.stringify(value)}`);
+      }
+      bodyLines.push(")");
+      bodyLines.push("");
+    }
+
+    if (includeProxy) {
+      usesCore = true;
+      const proxyFields = allFields.filter((field) => field.type !== "password");
+      bodyLines.push(`type ${pascalName} struct {`);
+      bodyLines.push("\tcore.BaseRecordProxy");
+      bodyLines.push("}");
+      bodyLines.push("");
+      bodyLines.push(`func Wrap${pascalName}(record *core.Record) *${pascalName} {`);
+      bodyLines.push(`\tp := &${pascalName}{}`);
+      bodyLines.push("\tp.SetProxyRecord(record)");
+      bodyLines.push("\treturn p");
+      bodyLines.push("}");
+      bodyLines.push("");
+
+      for (const field of proxyFields) {
+        const spec = goFieldSpec(field);
+        if (spec.usesTypes) usesTypes = true;
+        const methodName = fieldMethodNames.get(field)!;
+        const fieldConst = fieldConsts.get(field)!;
+        if (spec.getter === "Get") {
+          if (spec.goType === "types.JSONRaw") {
+            bodyLines.push(`func (r *${pascalName}) ${methodName}() ${spec.goType} {`);
+            bodyLines.push(`\tvar out ${spec.goType}`);
+            bodyLines.push(`\t_ = r.UnmarshalJSONField(${fieldConst}, &out)`);
+            bodyLines.push("\treturn out");
+            bodyLines.push("}");
+          } else {
+            bodyLines.push(`func (r *${pascalName}) ${methodName}() ${spec.goType} { return r.Get(${fieldConst}) }`);
+          }
+        } else {
+          bodyLines.push(
+            `func (r *${pascalName}) ${methodName}() ${spec.goType} { return r.${spec.getter}(${fieldConst}) }`,
+          );
+        }
+        bodyLines.push(`func (r *${pascalName}) Set${methodName}(v ${spec.goType}) { r.Set(${fieldConst}, v) }`);
+      }
+      if (proxyFields.length > 0) bodyLines.push("");
+    }
+
+    if (includeStruct) {
+      const dtoName = uniqueIdentifier(`${pascalName}DTO`, usedTypes);
+      const usedStructFields = new Set<string>(["Id"]);
+      bodyLines.push(`type ${dtoName} struct {`);
+      bodyLines.push('\tId string `json:"id"`');
+      for (const field of allFields) {
+        const rawName = String(field.name);
+        const spec = goFieldSpec(field);
+        if (spec.usesTypes) usesTypes = true;
+        const structField = uniqueIdentifier(toPascalIdentifier(rawName, "Field"), usedStructFields);
+        const tag =
+          field.hidden === true || field.type === "password"
+            ? "-"
+            : `${rawName}${field.required === true ? "" : ",omitempty"}`;
+        bodyLines.push(`\t${structField} ${spec.goType} \`json:"${tag}"\``);
+      }
+      bodyLines.push("}");
+      bodyLines.push("");
+    }
+  }
+
+  const headerLines: string[] = [
+    GO_TYPES_HEADER,
+    "",
+    `package ${packageName}`,
+    "",
+  ];
+
+  const imports: string[] = [];
+  if (usesCore) imports.push('"github.com/pocketbase/pocketbase/core"');
+  if (usesTypes) imports.push('"github.com/pocketbase/pocketbase/tools/types"');
+  if (imports.length === 1) {
+    headerLines.push(`import ${imports[0]}`, "");
+  } else if (imports.length > 1) {
+    headerLines.push("import (");
+    for (const imp of imports) headerLines.push(`\t${imp}`);
+    headerLines.push(")", "");
+  }
+
+  return [...headerLines, ...bodyLines].join("\n");
+}
