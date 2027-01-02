@@ -144,9 +144,13 @@ describe("audit regressions", () => {
 
   it.each([
     ["pb_collection_create", { name: "open", data: { listRule: "" } }],
+    ["pb_collection_create", { name: "guest_only", data: { listRule: "@request.auth.id = ''" } }],
+    ["pb_collection_create", { name: "or_bypass", data: { listRule: "@request.auth.id != '' || title != 'zz'" } }],
     ["pb_collection_update", { collection: "posts", data: { listRule: "" } }],
+    ["pb_collection_update", { collection: "posts", data: { listRule: "@request.auth.id != ''" } }],
     ["pb_schema_import", { collections: [{ name: "posts", listRule: "" }], dry_run: false }],
-  ])("%s asks before opening a rule to everyone", async (tool, args) => {
+    ["pb_schema_import", { collections: [{ name: "posts", listRule: "@request.auth.id != ''" }], dry_run: false }],
+  ])("%s asks before changing or opening rules", async (tool, args) => {
     const call = await connect();
     const result = await call(tool, args);
     expect(result.data.confirm_token).toBeTypeOf("string");
@@ -604,14 +608,22 @@ describe("audit regressions", () => {
     expect(preview.data.confirm_token).toBeTypeOf("string");
     expect(seen.some((line) => line.startsWith("PATCH "))).toBe(false);
 
-    // "@request.auth.id != ''" does NOT trigger confirmation across rules/schema tools.
+    // Any rule change on pb_rules_set triggers confirmation (including auth-only or guest-only rules).
     const authOnlyRules = await call("pb_rules_set", {
       collection: "posts",
       rules: { listRule: "@request.auth.id != ''" },
     });
     expect(authOnlyRules.error).toBe(false);
-    expect(authOnlyRules.data?.confirm_token).toBeUndefined();
-    expect(seen.some((line) => line.startsWith("PATCH "))).toBe(true);
+    expect(authOnlyRules.data?.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.startsWith("PATCH "))).toBe(false);
+
+    const guestOnlyRules = await call("pb_rules_set", {
+      collection: "posts",
+      rules: { listRule: "@request.auth.id = ''" },
+    });
+    expect(guestOnlyRules.error).toBe(false);
+    expect(guestOnlyRules.data?.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.startsWith("PATCH "))).toBe(false);
 
     const authOnlyCreate = await call("pb_collection_create", {
       name: "guarded",

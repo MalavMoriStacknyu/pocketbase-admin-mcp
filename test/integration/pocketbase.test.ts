@@ -1343,6 +1343,37 @@ describe("PocketBase MCP stdio integration", () => {
     });
     expect(publicRulesExecuted.isError).not.toBe(true);
 
+    // Widening an already-public rule via pb_collection_update must require confirmation.
+    const baseCol = await seedClient.collections.create({
+      name: `mcp_f5_rules_${Date.now()}`,
+      type: "base",
+      listRule: "title = 'published'",
+      fields: [{ name: "title", type: "text" }],
+    });
+    const widenPreview = await m4Client.callTool({
+      name: "pb_collection_update",
+      arguments: {
+        collection: baseCol.name,
+        data: { listRule: "" },
+      },
+    });
+    expect(widenPreview.isError).not.toBe(true);
+    expect((widenPreview.structuredContent as { data: { confirm_token?: string } }).data.confirm_token)
+      .toBeTypeOf("string");
+    expect((await seedClient.collections.getOne(baseCol.name)).listRule).toBe("title = 'published'");
+
+    const guestOnlyRulePreview = await m4Client.callTool({
+      name: "pb_rules_set",
+      arguments: {
+        collection: baseCol.name,
+        rules: { listRule: "@request.auth.id = ''" },
+      },
+    });
+    expect(guestOnlyRulePreview.isError).not.toBe(true);
+    expect((guestOnlyRulePreview.structuredContent as { data: { confirm_token?: string } }).data.confirm_token)
+      .toBeTypeOf("string");
+    expect((await seedClient.collections.getOne(baseCol.name)).listRule).toBe("title = 'published'");
+
     const blockedMutationTest = await m4Client.callTool({
       name: "pb_rules_test",
       arguments: {

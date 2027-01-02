@@ -5,7 +5,7 @@ import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { consumeConfirmation, createConfirmation, requireConfirmation, stableJson } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
-import { newlyPublicRules } from "../util/rules.js";
+import { changedRuleFields, newlyPublicRules, pickRules } from "../util/rules.js";
 import {
   auditedWrite,
   destructiveAnnotations,
@@ -338,13 +338,15 @@ export function registerSchemaWriteTools(
           : existingFields;
         const removedFields = existingFields.filter((field) =>
           !newFields.some((item) => item.id ? item.id === field.id : item.name === field.name));
+        // SAFETY: SDK models are plain JSON objects.
+        const existingRecord = existing as unknown as Record<string, unknown>;
         const preview = {
           collection: existing.name,
           renamedTo: typeof body.name === "string" ? body.name : existing.name,
           removedFields: removedFields.map((field) => field.name),
           removedFieldCount: removedFields.length,
-          // SAFETY: SDK models are plain JSON objects.
-          newlyPublic: newlyPublicRules(existing as unknown as Record<string, unknown>, body),
+          newlyPublic: newlyPublicRules(existingRecord, body),
+          changedRules: changedRuleFields(existingRecord, body),
         };
         if (dry_run) {
           return toolResult("Collection update dry run", {
@@ -354,9 +356,9 @@ export function registerSchemaWriteTools(
             wouldMutate: true,
           });
         }
-        if (removedFields.length > 0 || preview.newlyPublic.length > 0) {
+        if (removedFields.length > 0 || preview.newlyPublic.length > 0 || preview.changedRules.length > 0) {
           if (!confirm_token) {
-            return toolResult("Collection update preview; removing fields or opening rules requires a confirm_token.", {
+            return toolResult("Collection update preview; removing fields or changing rules requires a confirm_token.", {
               action: "preview",
               ...preview,
               confirm_token: createConfirmation(
@@ -1005,8 +1007,27 @@ function assertSafeViewQuery(query: string): void {
           const before = current ?? { authRule: "" };
           return newlyPublicRules(before, { ...current, ...item }).map((rule) => `${String(item.name)}.${rule}`);
         });
+        const changedRules = merged.flatMap((item: Record<string, unknown>) => {
+          const current = existingByName.get(String(item.name)) as unknown as Record<string, unknown> | undefined;
+          if (current) {
+            return changedRuleFields(current, { ...current, ...item }).map((rule) => `${String(item.name)}.${rule}`);
+          }
+          const defaults: Record<string, unknown> = {
+            listRule: null,
+            viewRule: null,
+            createRule: null,
+            updateRule: null,
+            deleteRule: null,
+            authRule: "",
+            manageRule: null,
+          };
+          const importedRules = pickRules(item);
+          return changedRuleFields(defaults, { ...defaults, ...importedRules })
+            .map((rule) => `${String(item.name)}.${rule}`);
+        });
         const preview = {
           newlyPublic,
+          changedRules,
           deleteMissing,
           importedCollectionCount: collections.length,
           missingCollectionNames: missing.map((item) => item.name),
@@ -1023,9 +1044,9 @@ function assertSafeViewQuery(query: string): void {
         if (dry_run) {
           return toolResult("Schema import dry run", { action: "import", preview, wouldMutate: true });
         }
-        if (deleteMissing || newlyPublic.length > 0) {
+        if (deleteMissing || newlyPublic.length > 0 || changedRules.length > 0) {
           if (!confirm_token) {
-            return toolResult("Schema import preview (deletes or public rules); call again with confirm_token.", {
+            return toolResult("Schema import preview (deletes or rule changes); call again with confirm_token.", {
               action: "preview",
               ...preview,
               confirm_token: createConfirmation(

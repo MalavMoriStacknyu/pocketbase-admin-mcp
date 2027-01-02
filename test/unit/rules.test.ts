@@ -21,6 +21,10 @@ describe("rule exposure helpers", () => {
     "(1 = 1)",
     "status = 'published'",
     "title = '@request.auth'",
+    "@request.auth.id = ''",
+    '@request.auth.id = ""',
+    "@request.auth.id != '' || title != 'zz'",
+    "(@request.auth.id != '' && status = 'mine') || status = 'public'",
   ])("flags %j as public or unauthenticated", (rule) => {
     expect(isPublicOrUnauthenticatedRule(rule)).toBe(true);
   });
@@ -30,6 +34,7 @@ describe("rule exposure helpers", () => {
     undefined,
     "@request.auth.id != ''",
     "@request.auth.id != '' && status = 'published'",
+    "@request.auth.id != '' && (status = 'a' || status = 'b')",
     "@request.auth.role = 'admin'",
   ])("treats %j as authenticated or locked", (rule) => {
     expect(isPublicOrUnauthenticatedRule(rule)).toBe(false);

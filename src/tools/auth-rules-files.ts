@@ -6,7 +6,7 @@ import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
-import { consumeConfirmation, createConfirmation, requireConfirmation } from "../safety/confirmation.js";
+import { consumeConfirmation, createConfirmation, requireConfirmation, stableJson } from "../safety/confirmation.js";
 import { stripHiddenRecordFields } from "../safety/field-exposure.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { prepareWritePath, writeContents } from "../util/paths.js";
@@ -858,7 +858,7 @@ export function registerAuthRulesFileTools(
               wouldMutate: true,
             });
           }
-          if (publicExposureChanged) {
+          if (stableJson(beforeRules) !== stableJson(afterRules)) {
             const pending = await requireConfirmation({
               stateDir: config.stateDir,
               secret: config.confirmationSecret,
@@ -867,11 +867,11 @@ export function registerAuthRulesFileTools(
               action: "pb_rules_set",
               args: { collection, rules },
               preview: { collection, beforeRules, afterRules, previousPublic, requestedPublic },
-              message: "Public rules change preview; call again with confirm_token.",
+              message: "Rules change preview; call again with confirm_token.",
             });
             if (pending) return pending;
           } else if (confirm_token) {
-            throw new Error("confirm_token is only accepted for public rules changes.");
+            throw new Error("confirm_token is only accepted when rules change.");
           }
           return auditedWrite(config, client, name, "pb_rules_set", { collection, rules }, () =>
             client.pb.collections.update(existing.id, body));
