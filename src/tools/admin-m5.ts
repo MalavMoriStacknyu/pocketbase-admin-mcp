@@ -470,7 +470,7 @@ export function registerAdminTools(
         overwrite: z.boolean().default(false),
       }),
       outputSchema: toolOutputSchema,
-      annotations: readAnnotations,
+      annotations: writeAnnotations,
     },
     async ({ instance, key, destinationPath, overwrite }) => {
       try {

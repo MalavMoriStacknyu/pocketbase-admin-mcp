@@ -1,15 +1,37 @@
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, realpath, rename, rm } from "node:fs/promises";
-import { dirname, isAbsolute, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+const RESERVED_PB_DIRS = new Set(["pb_hooks", "pb_migrations", "pb_data"]);
 
 export function isWithin(root: string, candidate: string): boolean {
   return candidate === root || candidate.startsWith(`${root}${sep}`);
 }
 
+export function assertNotReserved(root: string, resolved: string, message: string): void {
+  const rel = relative(root, resolved);
+  if (!rel || isAbsolute(rel)) return;
+  const firstSegment = rel.split(/[\\/]/)[0]?.toLowerCase();
+  if (firstSegment && RESERVED_PB_DIRS.has(firstSegment)) {
+    throw new Error(message);
+  }
+}
+
 // root must already be a realpath. Containment is checked before any directory is created.
-export async function prepareWritePath(root: string, path: string, message: string): Promise<string> {
+export async function prepareWritePath(
+  root: string,
+  path: string,
+  message: string,
+  options?: { allowReserved?: boolean; reservedMessage?: string },
+): Promise<string> {
   const resolved = isAbsolute(path) ? resolve(path) : resolve(root, path);
+  const allowReserved = options?.allowReserved ?? false;
+  const reservedMessage =
+    options?.reservedMessage ?? "Path must not target PocketBase reserved directories (pb_hooks, pb_migrations, pb_data).";
+  if (!allowReserved) {
+    assertNotReserved(root, resolved, reservedMessage);
+  }
   let existing = dirname(resolved);
   let real: string | undefined;
   while (real === undefined) {
@@ -21,8 +43,15 @@ export async function prepareWritePath(root: string, path: string, message: stri
     }
   }
   if (!isWithin(root, real)) throw new Error(message);
+  if (!allowReserved) {
+    assertNotReserved(root, real, reservedMessage);
+  }
   await mkdir(dirname(resolved), { recursive: true });
-  if (!isWithin(root, await realpath(dirname(resolved)))) throw new Error(message);
+  const realDir = await realpath(dirname(resolved));
+  if (!isWithin(root, realDir)) throw new Error(message);
+  if (!allowReserved) {
+    assertNotReserved(root, join(realDir, basename(resolved)), reservedMessage);
+  }
   return resolved;
 }
 

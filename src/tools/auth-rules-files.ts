@@ -1073,7 +1073,7 @@ export function registerAuthRulesFileTools(
           protected: z.boolean().default(false),
         }),
         outputSchema: toolOutputSchema,
-        annotations: readAnnotations,
+        annotations: writeAnnotations,
       },
       async ({ instance, collection, id, filename, destinationPath, protected: protectedFile }) => {
         try {

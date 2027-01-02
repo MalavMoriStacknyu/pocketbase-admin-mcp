@@ -30,7 +30,15 @@ beforeAll(async () => {
     const body = path.endsWith("_superusers/auth-with-password") ? { token: jwt("admin"), record: {} }
       : path.endsWith("auth-with-otp") || path.includes("/impersonate/") ? { token: jwt("user"), record: {} }
       : path.endsWith("/meta/scaffolds") ? { base: { listRule: null, fields: [] } }
-      : path.includes("/records") ? { id: "r1", items: [], totalItems: 0 }
+      : path.includes("/records") ? { id: "r1", collectionId: name, collectionName: name, items: [], totalItems: 0 }
+      : name === "files_col" ? {
+          id: "files_col",
+          name: "files_col",
+          type: "base",
+          fields: [{ name: "attachment", type: "file", maxSelect: 1 }],
+          indexes: [],
+          listRule: null,
+        }
       : { id: name, name, type: name === "users" ? "auth" : "base", fields: [], indexes: [], listRule: null };
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify(body));
@@ -61,12 +69,13 @@ async function connect(
   await createServer(config, shared ?? createClients(config)).connect(serverSide);
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(clientSide);
-  return async (name: string, args: Record<string, unknown>) => {
+  const call = async (name: string, args: Record<string, unknown>) => {
     seen.length = 0;
     const result = await client.callTool({ name, arguments: args });
     const data = (result.structuredContent as { data?: any } | undefined)?.data;
     return { error: result.isError === true, data, text: JSON.stringify(result.content) };
   };
+  return Object.assign(call, { listTools: () => client.listTools() });
 }
 
 describe("audit regressions", () => {
@@ -214,6 +223,132 @@ describe("audit regressions", () => {
       for (const handle of activeLongTimers) realClearTimeout(handle);
       setTimeoutSpy.mockRestore();
       clearTimeoutSpy.mockRestore();
+    }
+  });
+
+  it("blocks reserved PocketBase directories across file read/write tools in all modes", async () => {
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const dataDir = await mkdtemp(join(stateDir, "reserved-"));
+    await mkdir(join(dataDir, "pb_hooks"), { recursive: true });
+    await mkdir(join(dataDir, "pb_migrations"), { recursive: true });
+    await mkdir(join(dataDir, "pb_data"), { recursive: true });
+    await mkdir(join(dataDir, "uploads"), { recursive: true });
+    await writeFile(join(dataDir, "pb_hooks", "secret.pb.js"), "// hook");
+    await writeFile(join(dataDir, "pb_migrations", "1_init.js"), "// mig");
+    await writeFile(join(dataDir, "pb_data", "data.db"), "sqlite");
+    await writeFile(join(dataDir, "uploads", "ok.txt"), "hello");
+
+    const reservedPaths = [
+      "pb_hooks/evil.txt",
+      "PB_HOOKS/evil.txt",
+      "pb_migrations/evil.txt",
+      "pb_data/evil.txt",
+    ];
+    const existingReservedSources = [
+      "pb_hooks/secret.pb.js",
+      "PB_HOOKS/secret.pb.js",
+      "pb_migrations/1_init.js",
+      "pb_data/data.db",
+    ];
+
+    for (const mode of ["readonly", "write", "admin"] as const) {
+      const call = await connect({
+        PB_TOKEN: jwt("admin"),
+        PB_MCP_MODE: mode,
+        PB_MCP_DATA_DIR: dataDir,
+      });
+
+      for (const target of reservedPaths) {
+        const dl = await call("pb_file_download", {
+          collection: "files_col",
+          id: "r1",
+          filename: "a.txt",
+          destinationPath: target,
+        });
+        expect(dl.error).toBe(true);
+        expect(dl.text).toMatch(/reserved/i);
+
+        const exp = await call("pb_records_export", {
+          collection: "posts",
+          outputPath: target,
+        });
+        expect(exp.error).toBe(true);
+        expect(exp.text).toMatch(/reserved/i);
+
+        const types = await call("pb_types_generate", { outputPath: target });
+        expect(types.error).toBe(true);
+        expect(types.text).toMatch(/reserved/i);
+
+        if (mode === "admin") {
+          const bdl = await call("pb_backup_download", {
+            key: "backup.zip",
+            destinationPath: target,
+          });
+          expect(bdl.error).toBe(true);
+          expect(bdl.text).toMatch(/reserved/i);
+        }
+      }
+
+      expect((await call("pb_file_download", {
+        collection: "files_col",
+        id: "r1",
+        filename: "a.txt",
+        destinationPath: `downloads/${mode}-a.txt`,
+      })).error).toBe(false);
+
+      expect((await call("pb_records_export", {
+        collection: "posts",
+        outputPath: `exports/${mode}-posts.json`,
+      })).error).toBe(false);
+
+      expect((await call("pb_types_generate", {
+        outputPath: `types/${mode}-types.ts`,
+      })).error).toBe(false);
+
+      if (mode === "admin") {
+        expect((await call("pb_backup_download", {
+          key: "backup.zip",
+          destinationPath: "backups/ok.zip",
+        })).error).toBe(false);
+      }
+
+      if (mode !== "readonly") {
+        for (const sourcePath of existingReservedSources) {
+          const up = await call("pb_file_upload", {
+            collection: "files_col",
+            id: "r1",
+            field: "attachment",
+            sourcePath,
+          });
+          expect(up.error).toBe(true);
+          expect(up.text).toMatch(/reserved/i);
+        }
+
+        expect((await call("pb_file_upload", {
+          collection: "files_col",
+          id: "r1",
+          field: "attachment",
+          sourcePath: "uploads/ok.txt",
+        })).error).toBe(false);
+      }
+    }
+  });
+
+  it("marks all filesystem-writing tools as non-readonly in MCP annotations", async () => {
+    const call = await connect();
+    const { tools } = await call.listTools();
+    const fsWriteTools = [
+      "pb_file_download",
+      "pb_backup_download",
+      "pb_records_export",
+      "pb_types_generate",
+      "pb_migration_create",
+      "pb_hook_scaffold",
+    ];
+    for (const toolName of fsWriteTools) {
+      const tool = tools.find((item) => item.name === toolName);
+      expect(tool, `${toolName} should be registered`).toBeDefined();
+      expect(tool?.annotations?.readOnlyHint, `${toolName} must not have readOnlyHint: true`).toBe(false);
     }
   });
 });

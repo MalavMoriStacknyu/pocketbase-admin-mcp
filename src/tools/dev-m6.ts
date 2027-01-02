@@ -25,9 +25,11 @@ function dataRoot(config: AppConfig): string {
   return config.dataDir;
 }
 
-async function resolveInside(config: AppConfig, path: string): Promise<string> {
+async function resolveInside(config: AppConfig, path: string, allowReserved = false): Promise<string> {
   const root = await realpath(dataRoot(config));
-  return prepareWritePath(root, path, "Dev file paths must resolve inside PB_MCP_DATA_DIR.");
+  return prepareWritePath(root, path, "Dev file paths must resolve inside PB_MCP_DATA_DIR.", {
+    allowReserved,
+  });
 }
 
 export interface LocalDevFile {
@@ -104,8 +106,9 @@ async function writeDevFile(
   path: string,
   contents: string,
   overwrite: boolean,
+  allowReserved = false,
 ) {
-  const resolved = await resolveInside(config, path);
+  const resolved = await resolveInside(config, path, allowReserved);
   const exists = (await readIfExists(resolved)) !== undefined;
   if (exists && !overwrite) {
     throw new Error(`Refusing to overwrite existing file "${resolved}".`);
@@ -282,6 +285,7 @@ export function registerDevTools(
           path,
           source,
           false,
+          true,
         );
       } catch (error) {
         return toolError(errorMessage(error));
@@ -334,7 +338,7 @@ export function registerDevTools(
           ].join("\n");
         }
         const args = { kind, name };
-        const resolved = await resolveInside(config, path);
+        const resolved = await resolveInside(config, path, true);
         let exists = true;
         try {
           await readFile(resolved);
