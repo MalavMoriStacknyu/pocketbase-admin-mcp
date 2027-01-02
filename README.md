@@ -115,7 +115,7 @@ working directory.
 | `PB_MCP_DENY_TOOLS` | unset | Global tool denylist; deny rules take precedence over allow rules. |
 | `PB_MCP_ALLOW_REMOTE_WRITES` | `false` | Must be `true` to enable `write` or `admin` mode for a non-loopback PocketBase URL. |
 | `PB_MCP_DISPOSABLE` | `false` | Marks the default instance disposable for fake-record seeding and mutating rule tests. |
-| `PB_MCP_DATA_DIR` | unset | Local root for import/export files, file tools, backups, migrations, and hooks. Required by tools that access local files. |
+| `PB_MCP_DATA_DIR` | unset | Dedicated local subdirectory (separate from your PocketBase project root) for import/export files, file tools, backups, migrations, and hooks. Required by tools that access local files. |
 | `PB_MCP_STATE_DIR` | `~/.local/state/pocketbase-mcp` | Persistent directory for confirmation state and the mutation audit log. Keep it private and stable. |
 | `PB_MCP_CONFIRMATION_SECRET` | unset | Stable secret of at least 32 characters for signed destructive-operation confirmations. |
 | `PB_MCP_TRANSPORT` | `stdio` | Server transport: `stdio` or `http`. |
@@ -278,8 +278,10 @@ When developing this checkout, replace the `npx` command with:
 - Records: `pb_records_list`, `pb_record_get`, `pb_record_first`, `pb_records_count`
 
 Record filters support PocketBase `{:placeholder}` parameters through
-`filterParams`; record and schema outputs redact secret-like fields, are marked
-as untrusted data, and are bounded to about 50,000 characters.
+`filterParams`; `filter` and `sort` reject references to hidden or secret-named
+fields across record queries, exports, and bulk operations. Record and schema
+outputs redact secret-like fields, are marked as untrusted data, and are bounded
+to about 50,000 characters.
 
 ## Record write tools (M2)
 
@@ -287,10 +289,13 @@ Set `PB_MCP_MODE=write` to enable `pb_record_create`, `pb_record_update`,
 `pb_record_delete`, `pb_records_bulk_update`, `pb_records_bulk_delete`, and
 `pb_records_batch` for configured instances in write or admin mode.
 `pb_records_import` creates records only and requires preview confirmation.
-`pb_records_export` is read-only and writes redacted JSON or CSV into
-`PB_MCP_DATA_DIR`. The handlers
-enforce each selected instance's mode; writes to `_`
-system collections require admin mode. Readonly instances do not permit writes.
+`pb_records_export` is read-only, writes redacted JSON or CSV into
+`PB_MCP_DATA_DIR` (neutralizing spreadsheet formula prefixes on strings), and
+cannot target `pb_hooks`, `pb_migrations`, or `pb_data`. The handlers enforce
+each selected instance's mode; writes to `_` system collections require admin
+mode, and writes to `_superusers` via `pb_record_create`, `pb_record_update`,
+or `pb_records_batch` also require confirmation. Readonly instances do not
+permit writes.
 
 Delete tools first return an impact preview and a five-minute, HMAC-signed
 `confirm_token` bound to the instance, arguments, and preview counts. The token
@@ -309,10 +314,11 @@ cascade impact and file references. The batch must be enabled and within
 Record JSON/CSV import and export files are limited to 10 MB. Export files use
 exclusive creation and do not overwrite existing paths.
 
-Every attempted PocketBase record mutation is appended to `audit.jsonl` under
-the state directory, with secret-like argument fields redacted. Keep the state
-directory private. These confirmations help prevent mistakes, not a hostile
-agent; MCP client approval and instance modes remain the actual security boundary.
+Every attempted PocketBase mutation and policy denial is appended to
+`audit.jsonl` under the state directory (`success`, `failure`, or `denied`),
+with secret-like argument fields redacted. Keep the state directory private.
+These confirmations help prevent mistakes, not a hostile agent; MCP client
+approval and instance modes remain the actual security boundary.
 
 `pb_records_batch` uses PocketBase's transactional batch API only. It checks
 live `batch.enabled` and `batch.maxRequests` settings and never falls back to
@@ -363,6 +369,13 @@ tokens; keep `PB_MCP_STATE_DIR` stable across restarts so consumed tokens remain
 consumed. A token is not human approval: an MCP client or user must separately
 review and authorize sensitive actions.
 
+Confirmation-gated tools:
+- **Records:** `pb_record_delete`, `pb_records_bulk_update`, `pb_records_bulk_delete`, `pb_records_import`, `pb_records_seed`, delete batches in `pb_records_batch`, and `_superusers` writes in `pb_record_create`, `pb_record_update`, and `pb_records_batch`.
+- **Schema:** `pb_collection_delete`, `pb_collection_truncate`, `pb_field_remove`, `pb_field_update` (type changes), `pb_index_remove`, `pb_schema_import` (with `deleteMissing` or newly public/unauthenticated rules), and `pb_collection_create` / `pb_collection_update` when opening public/unauthenticated rules.
+- **Auth, rules & files:** `pb_user_confirm_verification`, `pb_user_confirm_password_reset`, `pb_user_request_email_change`, `pb_user_confirm_email_change`, `pb_user_auth_otp`, `pb_user_impersonate`, `pb_external_auth_unlink`, `_superusers` writes in `pb_user_create` / `pb_user_update`, `pb_rules_set` (public/unauthenticated rule changes), and `pb_file_remove`.
+- **Admin & SQL:** `pb_settings_update` (sensitive settings including `meta`, `rateLimits`, `trustedProxy`, `logs`, `smtp`, `s3`, `oauth2`, `mfa`, `otp`, `auth`, `password`, `secret`, `token`, `email`, `backup`, `cors`, `batch`, and `security`), `pb_logs_truncate`, `pb_sql_query`, `pb_backup_upload` (overwrite), `pb_backup_restore`, and `pb_backup_delete`.
+- **Dev:** `pb_migration_create` and `pb_hook_scaffold` (both initial creation and overwrites).
+
 ## Schema tools (M3)
 
 Schema mutation tools require `PB_MCP_MODE=admin` and the `schema` toolset:
@@ -375,7 +388,9 @@ Schema mutation tools require `PB_MCP_MODE=admin` and the `schema` toolset:
   `pb_schema_diff`, `pb_schema_import`
 
 All schema mutations accept `dry_run`. Creating, updating, or importing a
-collection that opens a rule to everyone (`""`) needs a `confirm_token`. Collection and field updates preserve
+collection that opens a rule to public or unauthenticated access (`""`,
+tautologies such as `id != ''` / `1 = 1` / `true`, or rules without
+`@request.auth`) needs a `confirm_token`. Collection and field updates preserve
 existing field IDs; replacing a collection's `fields` array drops fields omitted
 from the replacement. Field removal, field type changes, collection deletion,
 truncation, index removal, and schema import with `deleteMissing` require
@@ -398,18 +413,25 @@ Enable the `auth`, `rules`, and `files` toolsets to expose:
 - Files: `pb_file_upload`, `pb_file_url`, `pb_file_download`, `pb_file_remove`
 
 Auth user writes allow write/admin mode except `_superusers`, which require
-admin mode. Verification, password-reset, email-change, OTP authentication,
-impersonation, and external-auth unlink actions require confirmation.
+admin mode and confirmation. Verification confirmation, password-reset
+confirmation, email-change request/confirmation, OTP authentication,
+impersonation, external-auth unlink, and public/unauthenticated rule changes in
+`pb_rules_set` require confirmation. `pb_rules_audit` also flags tautological
+and unauthenticated rules (`id != ''`, `1 = 1`, or rules lacking
+`@request.auth`).
 `pb_rules_test` acts as a guest unless `asUser: {collection, id}` is given;
 `recordId` is the record being viewed, updated, or deleted.
 `pb_user_impersonate` is the only M4 tool that returns an auth token; it is
 short-lived and must not be logged or forwarded. OTP authentication and refresh
 do not return auth tokens.
 
-File paths are restricted to resolved paths inside `PB_MCP_DATA_DIR`. Symlinks
-and traversal outside that directory are rejected. Downloads use exclusive
-creation and do not overwrite existing files. File removal and protected-file
-URL generation use confirmation or internal PocketBase file tokens as applicable.
+File paths are restricted to resolved paths inside `PB_MCP_DATA_DIR` and must
+not target PocketBase reserved directories (`pb_hooks`, `pb_migrations`,
+`pb_data`). Symlinks and traversal outside that directory are rejected.
+Downloads use exclusive creation and do not overwrite existing files.
+`pb_file_url` builds unauthenticated public file URLs only; download protected
+files server-side with `pb_file_download` instead. File removal requires
+confirmation.
 
 ## Admin tools (M5)
 
@@ -425,10 +447,14 @@ Enable the `admin` toolset for settings, logs, crons, and backups. Enable the
   `pb_backup_upload`, `pb_backup_restore`, `pb_backup_delete`
 
 Secret-like settings are redacted and redacted placeholders are rejected on
-updates. Log truncation, SQL execution, backup restore/delete, and backup upload
-are confirmation-gated. SQL previews include the complete query and do not
+updates. Sensitive settings updates (`meta`, `rateLimits`, `trustedProxy`,
+`logs`, `smtp`, `s3`, `oauth2`, `mfa`, `otp`, `auth`, `password`, `secret`,
+`token`, `email`, `backup`, `cors`, `batch`, `security`), log truncation, SQL
+execution, backup restore/delete, and backup overwrite upload are
+confirmation-gated. SQL previews include the complete query and do not
 treat a `SELECT` prefix as authorization. Backup files are restricted to
-`PB_MCP_DATA_DIR`; restore waits briefly for PocketBase health to recover.
+`PB_MCP_DATA_DIR` outside reserved PocketBase directories; restore waits
+briefly for PocketBase health to recover.
 
 ## Dev tools, resources, prompts, and HTTP (M6)
 
@@ -437,10 +463,11 @@ Enable the `dev` toolset for `pb_types_generate`, `pb_migration_create`,
 `pb_realtime_watch`, and `pb_docs_search`.
 `pb_realtime_watch` subscribes to a collection or record for at most 60 seconds,
 caps returned events, and unsubscribes automatically. System collections cannot
-be watched. Dev file writes
-stay inside `PB_MCP_DATA_DIR`; existing hook files require confirmation to
-overwrite, migrations are never overwritten, and only previously generated type
-files are replaced.
+be watched. Dev file writes stay inside `PB_MCP_DATA_DIR`; `pb_migration_create` and
+`pb_hook_scaffold` require confirmation for initial creation (and hook
+overwrites), migrations are never overwritten, `pb_types_generate` blocks
+reserved directories (`pb_hooks`, `pb_migrations`, `pb_data`), and only
+previously generated type files are replaced.
 
 MCP resources expose live instance schema, collection, rules, and filter syntax
 data, and follow the same toolsets (`schema`, `rules`) and tool policies as the
@@ -480,14 +507,15 @@ docker run -i --rm --network host \
   pocketbase-mcp
 ```
 
-Mount private state and allowed file directories explicitly when using writes:
+Mount private state and a dedicated MCP data subdirectory (separate from your
+PocketBase project root) explicitly when using file or write tools:
 
 ```sh
 docker run --rm \
   -v /absolute/private-state:/state \
-  -v /absolute/pocketbase-project:/workspace \
+  -v /absolute/pocketbase-mcp-data:/mcp-data \
   -e PB_MCP_STATE_DIR=/state \
-  -e PB_MCP_DATA_DIR=/workspace \
+  -e PB_MCP_DATA_DIR=/mcp-data \
   -e PB_MCP_CONFIRMATION_SECRET=replace-with-at-least-32-random-characters \
   ...
 ```
@@ -495,6 +523,9 @@ docker run --rm \
 ## Security
 
 - Do not point `admin` mode or the SQL toolset at production.
+- Point `PB_MCP_DATA_DIR` at a dedicated subdirectory separate from the PocketBase
+  project root (`pb_data`, `pb_hooks`, `pb_migrations`); file, export, backup,
+  and type-generation tools also enforce reserved-directory blocks.
 - Use a static superuser impersonate token or password login only as required.
 - Keep `PB_MCP_CONFIRMATION_SECRET` and `PB_MCP_STATE_DIR` private and stable.
 - Confirmation tokens protect against mistakes, not a hostile MCP agent.
