@@ -515,7 +515,7 @@ export function registerSchemaWriteTools(
                 config.confirmationSecret,
                 instanceName,
                 "pb_collection_update",
-                { collection, data },
+                { collection, data, create_backup },
                 preview,
               ),
               create_backup,
@@ -527,7 +527,7 @@ export function registerSchemaWriteTools(
             confirm_token,
             instanceName,
             "pb_collection_update",
-            { collection, data },
+            { collection, data, create_backup },
             preview,
           );
         }
@@ -571,7 +571,7 @@ export function registerSchemaWriteTools(
             wouldMutate: true,
           });
         }
-        const args = { collection };
+        const args = { collection, create_backup };
         if (!confirm_token) {
           return toolResult("Collection delete preview; call again with confirm_token.", {
             action: "preview",
@@ -636,7 +636,7 @@ export function registerSchemaWriteTools(
             wouldMutate: true,
           });
         }
-        const args = { collection };
+        const args = { collection, create_backup };
         if (!confirm_token) {
           return toolResult("Collection truncate preview; call again with confirm_token.", {
             action: "preview",
@@ -768,7 +768,7 @@ export function registerSchemaWriteTools(
                   config.confirmationSecret,
                   instanceName,
                   "pb_field_update",
-                  { collection, field, data },
+                  { collection, field, data, create_backup },
                   preview,
                 ),
                 create_backup,
@@ -781,7 +781,7 @@ export function registerSchemaWriteTools(
             confirm_token,
             instanceName,
             "pb_field_update",
-            { collection, field, data },
+            { collection, field, data, create_backup },
             preview,
           );
         }
@@ -822,7 +822,7 @@ export function registerSchemaWriteTools(
         const current = existing.fields.find((item) => item.id === field || item.name === field);
         if (!current) throw new Error(`Field "${field}" was not found in collection "${collection}".`);
         const preview = await collectionPreview(client, collection);
-        const args = { collection, field };
+        const args = { collection, field, create_backup };
         if (dry_run) {
           return toolResult("Field remove dry run", {
             action: "remove",
@@ -938,7 +938,7 @@ export function registerSchemaWriteTools(
         if (dry_run) {
           return toolResult("Index remove dry run", { action: "remove", collection, index: matched, wouldMutate: true });
         }
-        const args = { collection, index: matched };
+        const args = { collection, index: matched, create_backup };
         const preview = { collection, index: matched };
         if (!confirm_token) {
           return toolResult("Index remove preview; call again with confirm_token.", {
@@ -1247,7 +1247,7 @@ export function registerSchemaWriteTools(
                 config.confirmationSecret,
                 instanceName,
                 "pb_schema_import",
-                { collections, deleteMissing },
+                { collections, deleteMissing, create_backup },
                 preview,
               ),
               create_backup,
@@ -1259,7 +1259,7 @@ export function registerSchemaWriteTools(
             confirm_token,
             instanceName,
             "pb_schema_import",
-            { collections, deleteMissing },
+            { collections, deleteMissing, create_backup },
             preview,
           );
         }

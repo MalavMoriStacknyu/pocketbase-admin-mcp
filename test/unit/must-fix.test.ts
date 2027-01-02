@@ -1041,4 +1041,25 @@ describe("audit regressions", () => {
       mockCollections = [];
     }
   });
+
+  it("binds create_backup into confirmation tokens for destructive schema tools", async () => {
+    const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_TOOLSETS: "core,schema" });
+    seen.length = 0;
+
+    const preview = await call("pb_collection_truncate", {
+      collection: "posts",
+      create_backup: true,
+    });
+    expect(preview.error).toBe(false);
+    expect(preview.data.confirm_token).toBeTypeOf("string");
+
+    const replayWithoutBackup = await call("pb_collection_truncate", {
+      collection: "posts",
+      create_backup: false,
+      confirm_token: preview.data.confirm_token,
+    });
+    expect(replayWithoutBackup.error).toBe(true);
+    expect(replayWithoutBackup.text).toContain("does not match");
+    expect(seen.some((line) => line.includes("/truncate"))).toBe(false);
+  });
 });
