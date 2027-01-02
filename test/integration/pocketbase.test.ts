@@ -891,11 +891,11 @@ describe("PocketBase MCP stdio integration", () => {
       "pb_field_remove",
       "pb_index_add",
       "pb_index_remove",
-      "pb_view_preview",
       "pb_schema_export",
       "pb_schema_diff",
       "pb_schema_import",
     ]));
+    expect(tools.map((tool) => tool.name)).not.toContain("pb_view_preview");
 
     const dryCreate = await schemaClient.callTool({
       name: "pb_collection_create",
@@ -1015,12 +1015,6 @@ describe("PocketBase MCP stdio integration", () => {
     expect(diff.structuredContent).toMatchObject({
       data: { create: [], delete: [], change: [] },
     });
-
-    const viewPreview = await schemaClient.callTool({
-      name: "pb_view_preview",
-      arguments: { query: "SELECT id, slug FROM mcp_m3_posts LIMIT 5" },
-    });
-    expect(viewPreview.isError).not.toBe(true);
 
     const indexSql = "CREATE INDEX idx_mcp_m3_posts_slug ON mcp_m3_posts (slug)";
     const indexAdded = await schemaClient.callTool({
@@ -1616,6 +1610,31 @@ describe("PocketBase MCP stdio integration", () => {
     const m5Audit = readFileSync(join(tempDirectory, "m5-state", "audit.jsonl"), "utf8");
     expect(m5Audit).not.toContain("SELECT id FROM mcp_test_posts LIMIT 1");
     expect(m5Audit).toContain("[REDACTED]");
+
+    const blockedView = await m5Client.callTool({
+      name: "pb_view_preview",
+      arguments: { query: "SELECT id, (tokenKey || '') AS a FROM _superusers" },
+    });
+    expect(blockedView.isError).toBe(true);
+
+    const viewPreviewConfirm = await m5Client.callTool({
+      name: "pb_view_preview",
+      arguments: { query: "SELECT id, title FROM mcp_test_posts LIMIT 5" },
+    });
+    expect(viewPreviewConfirm.isError).not.toBe(true);
+    const viewToken = (viewPreviewConfirm.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    expect(viewToken).toBeTruthy();
+
+    const viewPreview = await m5Client.callTool({
+      name: "pb_view_preview",
+      arguments: {
+        query: "SELECT id, title FROM mcp_test_posts LIMIT 5",
+        confirm_token: viewToken,
+      },
+    });
+    expect(viewPreview.isError).not.toBe(true);
 
     const logTruncatePreview = await m5Client.callTool({
       name: "pb_logs_truncate",

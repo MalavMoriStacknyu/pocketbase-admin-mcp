@@ -49,6 +49,7 @@ beforeAll(async () => {
           items: mockCollections,
         }
       : path.endsWith("/meta/scaffolds") ? { base: { listRule: null, fields: [] } }
+      : path.endsWith("/meta/dry-run-view") ? { fields: [], sample: [] }
       : path.includes("/records") ? { id: "r1", collectionId: name, collectionName: name, items: [], totalItems: 0 }
       : name === "files_col" ? {
           id: "files_col",
@@ -743,5 +744,39 @@ describe("audit regressions", () => {
     const byId = await call("pb_realtime_watch", { collection: "pbc_3142635823" });
     expect(byId.error).toBe(true);
     expect(byId.text).toContain("system collections");
+  });
+
+  it("gates pb_view_preview behind sql toolset, confirmation, and system-table checks", async () => {
+    const schemaOnly = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_TOOLSETS: "core,schema" });
+    await expect(schemaOnly("pb_view_preview", { query: "SELECT id FROM posts" })).rejects.toThrow(/not found/i);
+
+    const withSql = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_TOOLSETS: "core,schema,sql" });
+    seen.length = 0;
+
+    const blockedSuperusers = await withSql("pb_view_preview", {
+      query: "SELECT id, (tokenKey || '') AS a FROM _superusers",
+    });
+    expect(blockedSuperusers.error).toBe(true);
+    expect(blockedSuperusers.text).toContain("system tables");
+
+    const blockedCollections = await withSql("pb_view_preview", {
+      query: "SELECT id, options FROM `_collections`",
+    });
+    expect(blockedCollections.error).toBe(true);
+    expect(seen.some((line) => line.includes("dry-run-view"))).toBe(false);
+
+    const preview = await withSql("pb_view_preview", { query: "SELECT id FROM posts" });
+    expect(preview.error).toBe(false);
+    expect(preview.data.action).toBe("preview");
+    expect(preview.data.query).toBe("SELECT id FROM posts");
+    expect(preview.data.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.includes("dry-run-view"))).toBe(false);
+
+    const confirmed = await withSql("pb_view_preview", {
+      query: "SELECT id FROM posts",
+      confirm_token: preview.data.confirm_token,
+    });
+    expect(confirmed.error).toBe(false);
+    expect(seen.some((line) => line.includes("dry-run-view"))).toBe(true);
   });
 });

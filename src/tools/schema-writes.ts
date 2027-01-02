@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
-import { consumeConfirmation, createConfirmation, stableJson } from "../safety/confirmation.js";
+import { consumeConfirmation, createConfirmation, requireConfirmation, stableJson } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { newlyPublicRules } from "../util/rules.js";
 import {
@@ -816,27 +816,50 @@ export function registerSchemaWriteTools(
     },
   );
 
-  server.registerTool(
-    "pb_view_preview",
-    {
-      description: 'Execute a view SQL query safely for a preview and return sample rows. Admin mode only.',
-      inputSchema: z.object({
-        instance: instanceInput,
-        query: z.string().min(1).max(100_000),
-      }),
-      outputSchema: toolOutputSchema,
-      annotations: readAnnotations,
-    },
-    async ({ instance, query }) => {
-      try {
-        const { name: instanceName, client } = await adminClient(clients, instance);
-        const rows = await client.read(() => client.pb.collections.dryRunViewQuery(query));
-        return toolResult(`View query preview (instance "${instanceName}")`, rows);
-      } catch (error) {
-        return toolError(errorMessage(error));
-      }
-    },
-  );
+const BLOCKED_VIEW_TABLES = /\b(_superusers|_collections|_mfas|_otps|_authorigins|_externalauths|_params)\b/i;
+
+function assertSafeViewQuery(query: string): void {
+  if (BLOCKED_VIEW_TABLES.test(query)) {
+    throw new Error("pb_view_preview cannot query PocketBase internal system tables.");
+  }
+}
+
+  if (config.toolsets.includes("sql")) {
+    server.registerTool(
+      "pb_view_preview",
+      {
+        description: 'Execute a view SQL query for a preview and return sample rows. Requires admin mode, sql toolset, and confirmation.',
+        inputSchema: z.object({
+          instance: instanceInput,
+          query: z.string().min(1).max(100_000),
+          confirm_token: z.string().min(1).max(4096).optional(),
+        }),
+        outputSchema: toolOutputSchema,
+        annotations: writeAnnotations,
+      },
+      async ({ instance, query, confirm_token }) => {
+        try {
+          const { name: instanceName, client } = await adminClient(clients, instance);
+          assertSafeViewQuery(query);
+          const pending = await requireConfirmation({
+            stateDir: config.stateDir,
+            secret: config.confirmationSecret,
+            token: confirm_token,
+            instance: instanceName,
+            action: "pb_view_preview",
+            args: { query },
+            preview: { query },
+            message: "View query preview; call again with confirm_token.",
+          });
+          if (pending) return pending;
+          const rows = await client.read(() => client.pb.collections.dryRunViewQuery(query));
+          return toolResult(`View query preview (instance "${instanceName}")`, rows);
+        } catch (error) {
+          return toolError(errorMessage(error));
+        }
+      },
+    );
+  }
 
   server.registerTool(
     "pb_schema_export",
