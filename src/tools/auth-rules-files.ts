@@ -398,10 +398,16 @@ export function registerAuthRulesFileTools(
           const { name, client } = instanceClient(clients, instance, "admin");
           const resolved = await authCollection(client, collection);
           if (resolved.name === "_superusers") throw new Error("Email-change requests cannot target _superusers.");
-          const impersonated = await client.write(() =>
-            client.pb.collection(resolved.name).impersonate(id, duration));
-          const result = await client.write(() =>
-            impersonated.collection(resolved.name).requestEmailChange(newEmail));
+          const impersonated = (await client.write(() =>
+            client.pb.collection(resolved.name).impersonate(id, duration)))
+            .autoAuthRefresh(false);
+          let result;
+          try {
+            result = await client.write(() =>
+              impersonated.collection(resolved.name).requestEmailChange(newEmail));
+          } finally {
+            impersonated.authStore.clear();
+          }
           await appendAudit(config.stateDir, {
             instance: name,
             tool: "pb_user_request_email_change",
@@ -488,8 +494,14 @@ export function registerAuthRulesFileTools(
             preview,
           );
           // A throwaway client: the SDK stores the user's token on whichever client logs in.
-          const result = await client.write(() =>
-            new PocketBase(client.config.url).collection(resolved.name).authWithOTP(otpId, password));
+          const otpClient = new PocketBase(client.config.url).autoAuthRefresh(false);
+          let result;
+          try {
+            result = await client.write(() =>
+              otpClient.collection(resolved.name).authWithOTP(otpId, password));
+          } finally {
+            otpClient.authStore.clear();
+          }
           await appendAudit(config.stateDir, {
             instance: name,
             tool: "pb_user_auth_otp",
@@ -591,8 +603,12 @@ export function registerAuthRulesFileTools(
             args,
             preview,
           );
-          const impersonated = await client.write(() =>
-            client.pb.collection(resolved.name).impersonate(id, duration));
+          const impersonated = (await client.write(() =>
+            client.pb.collection(resolved.name).impersonate(id, duration)))
+            .autoAuthRefresh(false);
+          const token = impersonated.authStore.token;
+          const isValid = impersonated.authStore.isValid;
+          impersonated.authStore.clear();
           await appendAudit(config.stateDir, {
             instance: name,
             tool: "pb_user_impersonate",
@@ -603,13 +619,13 @@ export function registerAuthRulesFileTools(
             content: [{
               type: "text" as const,
               text: "Short-lived impersonation token (a credential, deliberately not redacted; do not log it): " +
-                impersonated.authStore.token,
+                token,
             }],
             structuredContent: {
               summary: "Short-lived impersonation token created",
               data: {
-                token: impersonated.authStore.token,
-                expires: impersonated.authStore.isValid ? "valid for configured duration" : "invalid",
+                token,
+                expires: isValid ? "valid for configured duration" : "invalid",
               },
               truncated: false,
               truncationNotice: null,
@@ -898,10 +914,11 @@ export function registerAuthRulesFileTools(
           if (asUser) {
             const users = await authCollection(client, asUser.collection);
             if (users.name === "_superusers") throw new Error("asUser cannot be a superuser.");
-            testClient = await client.read(() =>
-              client.pb.collection(users.name).impersonate(asUser.id, 60));
+            testClient = (await client.read(() =>
+              client.pb.collection(users.name).impersonate(asUser.id, 60)))
+              .autoAuthRefresh(false);
           } else {
-            testClient = new PocketBase(client.config.url);
+            testClient = new PocketBase(client.config.url).autoAuthRefresh(false);
           }
 
           let allowed = true;
@@ -933,6 +950,8 @@ export function registerAuthRulesFileTools(
             const response = error as { status?: number };
             status = typeof response.status === "number" ? response.status : 0;
             result = errorMessage(error);
+          } finally {
+            testClient.authStore.clear();
           }
 
           if (allowMutations) {

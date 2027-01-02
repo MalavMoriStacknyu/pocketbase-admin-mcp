@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { PocketBaseClient } from "../../src/pb/client.js";
 import { createClients, createServer } from "../../src/server.js";
@@ -162,5 +162,58 @@ describe("audit regressions", () => {
     await expect(writeContents(path, broken(), true)).rejects.toThrow("connection lost");
     expect(await readFile(path, "utf8")).toBe("old");
     expect((await readdir(stateDir)).filter((name) => name.endsWith(".part"))).toEqual([]);
+  });
+
+  it("does not leave active autoAuthRefresh timers on PocketBaseClient or throwaway clients", async () => {
+    const activeLongTimers = new Set<ReturnType<typeof setTimeout>>();
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      const handle = realSetTimeout(fn, delay, ...args);
+      if (typeof delay === "number" && delay > 60_000) {
+        activeLongTimers.add(handle);
+      }
+      return handle;
+    }) as typeof setTimeout);
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation(((
+      handle?: ReturnType<typeof setTimeout>,
+    ) => {
+      if (handle !== undefined) activeLongTimers.delete(handle);
+      return realClearTimeout(handle);
+    }) as typeof clearTimeout);
+
+    try {
+      const client = new PocketBaseClient({
+        url,
+        mode: "admin",
+        email: "a@b.co",
+        password: "p",
+      });
+      await client.ensureAuthentication();
+      expect(activeLongTimers.size).toBe(0);
+
+      const call = await connect();
+      const otpArgs = { collection: "users", otpId: "o", password: "1" };
+      const preview = await call("pb_user_auth_otp", otpArgs);
+      await call("pb_user_auth_otp", { ...otpArgs, confirm_token: preview.data.confirm_token });
+      expect(activeLongTimers.size).toBe(0);
+
+      await call("pb_rules_test", { collection: "posts", action: "view", recordId: "r1" });
+      await call("pb_rules_test", {
+        collection: "posts",
+        action: "view",
+        recordId: "r1",
+        asUser: { collection: "users", id: "u1" },
+      });
+      expect(activeLongTimers.size).toBe(0);
+    } finally {
+      for (const handle of activeLongTimers) realClearTimeout(handle);
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
   });
 });

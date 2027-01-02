@@ -17,7 +17,7 @@ export class PocketBaseClient {
     private readonly writeTimeoutMs = 600_000,
   ) {
     this.pb = new PocketBase(config.url);
-    this.pb.autoCancellation(false).autoClearAuthStore(false);
+    this.pb.autoCancellation(false).autoClearAuthStore(false).autoAuthRefresh(false);
     if (config.token) {
       this.pb.authStore.save(config.token);
     }
