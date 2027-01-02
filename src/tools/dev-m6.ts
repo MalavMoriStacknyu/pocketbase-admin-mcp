@@ -503,20 +503,67 @@ export function registerDevTools(
   server.registerTool(
     "pb_client_snippet",
     {
-      description: "Generate a JavaScript PocketBase SDK snippet for a collection query.",
+      description: "Generate a JavaScript SDK or modern PocketBase Go (core.App) snippet for a collection operation.",
       inputSchema: z.object({
         instance: instanceInput,
         collection: z.string().min(1).max(255),
         operation: z.enum(["list", "get", "create", "update", "delete"]),
+        target: z.enum(["js", "go"]).default("js"),
         filter: z.string().max(20_000).optional(),
         fields: z.string().max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: readAnnotations,
     },
-    async ({ instance, collection, operation, filter, fields }) => {
+    async ({ instance, collection, operation, target, filter, fields }) => {
       try {
         const { client } = instanceClient(clients, instance);
+        if (target === "go") {
+          const lines: string[] = [];
+          const colLit = JSON.stringify(collection);
+          if (operation === "list") {
+            const filterLit = JSON.stringify(filter ?? "");
+            lines.push(
+              filter
+                ? `records, err := app.FindRecordsByFilter(${colLit}, ${filterLit}, "-created", 30, 0, dbx.Params{/* placeholder values */})`
+                : `records, err := app.FindRecordsByFilter(${colLit}, "", "-created", 30, 0)`,
+            );
+          } else if (operation === "get") {
+            lines.push(`record, err := app.FindRecordById(${colLit}, "RECORD_ID")`);
+          } else if (operation === "create") {
+            lines.push(
+              `collection, err := app.FindCollectionByNameOrId(${colLit})`,
+              `if err != nil {`,
+              `\treturn err`,
+              `}`,
+              `record := core.NewRecord(collection)`,
+              `// record.Set("field", value)`,
+              `err = app.Save(record)`,
+            );
+          } else if (operation === "update") {
+            lines.push(
+              `record, err := app.FindRecordById(${colLit}, "RECORD_ID")`,
+              `if err != nil {`,
+              `\treturn err`,
+              `}`,
+              `// record.Set("field", value)`,
+              `err = app.Save(record)`,
+            );
+          } else {
+            lines.push(
+              `record, err := app.FindRecordById(${colLit}, "RECORD_ID")`,
+              `if err != nil {`,
+              `\treturn err`,
+              `}`,
+              `err = app.Delete(record)`,
+            );
+          }
+          return toolResult(`PocketBase Go ${operation} snippet`, {
+            language: "go",
+            source: lines.join("\n"),
+          });
+        }
+
         const lines = [
           `import PocketBase from "pocketbase";`,
           ``,
@@ -564,9 +611,17 @@ export function registerDevTools(
         { title: "Rules and filters", url: "https://pocketbase.io/docs/api-rules-and-filters/", keywords: "rules filters auth permissions" },
         { title: "Authentication", url: "https://pocketbase.io/docs/authentication/", keywords: "auth users impersonate oauth password" },
         { title: "Files", url: "https://pocketbase.io/docs/files/", keywords: "files upload download protected token" },
-        { title: "Settings", url: "https://pocketbase.io/docs/api-settings/", keywords: "settings smtp s3 batch" },
+        { title: "Settings", url: "https://pocketbase.io/docs/api-settings/", keywords: "settings smtp s3 batch apple" },
         { title: "SQL API", url: "https://pocketbase.io/docs/api-sql/", keywords: "sql raw query superuser" },
         { title: "Backups", url: "https://pocketbase.io/docs/go-overview/", keywords: "backup restore download" },
+        { title: "Go overview", url: "https://pocketbase.io/docs/go-overview/", keywords: "go golang extend framework app core" },
+        { title: "Go routing", url: "https://pocketbase.io/docs/go-routing/", keywords: "go golang route router onserve custom endpoint middleware" },
+        { title: "Go event hooks", url: "https://pocketbase.io/docs/go-event-hooks/", keywords: "go golang hooks onrecord events trigger" },
+        { title: "Go migrations", url: "https://pocketbase.io/docs/go-migrations/", keywords: "go golang migrations register schema up down" },
+        { title: "Go records", url: "https://pocketbase.io/docs/go-records/", keywords: "go golang records find save proxy core.record" },
+        { title: "Go database", url: "https://pocketbase.io/docs/go-database/", keywords: "go golang db dbx sql query builder" },
+        { title: "Go jobs scheduling", url: "https://pocketbase.io/docs/go-jobs-scheduling/", keywords: "go golang cron jobs schedule" },
+        { title: "Go collections", url: "https://pocketbase.io/docs/go-collections/", keywords: "go golang collections schema fields newbasecollection" },
       ];
       const matches = index.filter((entry) =>
         `${entry.title} ${entry.keywords} ${entry.url}`.toLowerCase().includes(needle));

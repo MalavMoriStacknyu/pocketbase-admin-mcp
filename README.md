@@ -374,7 +374,7 @@ Confirmation-gated tools:
 - **Schema:** `pb_collection_delete`, `pb_collection_truncate`, `pb_field_remove`, `pb_field_update` (type changes), `pb_index_remove`, `pb_schema_import` (with `deleteMissing` or newly public/unauthenticated rules), and `pb_collection_create` / `pb_collection_update` when opening public/unauthenticated rules.
 - **Auth, rules & files:** `pb_user_confirm_verification`, `pb_user_confirm_password_reset`, `pb_user_request_email_change`, `pb_user_confirm_email_change`, `pb_user_auth_otp`, `pb_user_impersonate`, `pb_external_auth_unlink`, `_superusers` writes in `pb_user_create` / `pb_user_update`, `pb_rules_set` (public/unauthenticated rule changes), and `pb_file_remove`.
 - **Admin & SQL:** `pb_settings_update` (sensitive settings including `meta`, `rateLimits`, `trustedProxy`, `logs`, `smtp`, `s3`, `oauth2`, `mfa`, `otp`, `auth`, `password`, `secret`, `token`, `email`, `backup`, `cors`, `batch`, and `security`), `pb_settings_generate_apple_secret`, `pb_logs_truncate`, `pb_sql_query`, `pb_backup_upload` (overwrite), `pb_backup_restore`, and `pb_backup_delete`.
-- **Dev:** `pb_migration_create` and `pb_hook_scaffold` (both initial creation and overwrites).
+- **Dev & custom routes:** `pb_migration_create`, `pb_hook_scaffold` (both initial creation and overwrites), and `pb_custom_send` (mutating HTTP methods `POST`, `PUT`, `PATCH`, `DELETE`).
 
 ## Schema tools (M3)
 
@@ -459,21 +459,36 @@ briefly for PocketBase health to recover.
 
 ## Dev tools, resources, prompts, and HTTP (M6)
 
-Enable the `dev` toolset for `pb_types_generate`, `pb_migration_create`,
-`pb_migrations_list`, `pb_hook_scaffold`, `pb_hooks_list`, `pb_client_snippet`,
-`pb_realtime_watch`, and `pb_docs_search`.
-`pb_realtime_watch` subscribes to a collection or record for at most 60 seconds,
-caps returned events, and unsubscribes automatically. System collections cannot
-be watched. Dev file writes stay inside `PB_MCP_DATA_DIR`; `pb_migration_create` and
+Enable the `dev` toolset for `pb_types_generate`, `pb_go_migration_generate`,
+`pb_migration_create`, `pb_migrations_list`, `pb_hook_scaffold`, `pb_hooks_list`,
+`pb_custom_send`, `pb_client_snippet`, `pb_realtime_watch`, and `pb_docs_search`.
+
+- `pb_types_generate` supports both `language: "typescript"` (`pocketbase-typegen`-style `Collections`, `*Record`, `*Response<Texpand>`, `TypedPocketBase`, `select` literal unions, `GeoPoint`) and `language: "go"` (PocketBase `v0.43+` `core.BaseRecordProxy` wrappers, collection/field/`select` constants, and optional DTO structs).
+- `pb_go_migration_generate` converts live collection schemas into PocketBase `v0.43+` Go migrations (`m.Register`), preserving collection/field IDs, rules, and indexes.
+- `pb_custom_send` calls custom `pb_hooks` or Go `se.Router` routes with `authAs: "guest" | "user" | "superuser"` while blocking built-in `/api/*` and `/_` endpoints; mutating HTTP methods require confirmation.
+- `pb_client_snippet` supports `target: "js" | "go"`, and `pb_docs_search` indexes both REST/JS APIs and PocketBase Go framework documentation.
+- `pb_realtime_watch` subscribes to a collection or record for at most 60 seconds, caps returned events, and unsubscribes automatically (system collections cannot be watched).
+
+Dev file writes stay inside `PB_MCP_DATA_DIR`; `pb_migration_create` and
 `pb_hook_scaffold` require confirmation for initial creation (and hook
-overwrites), migrations are never overwritten, `pb_types_generate` blocks
-reserved directories (`pb_hooks`, `pb_migrations`, `pb_data`), and only
-previously generated type files are replaced.
+overwrites), migrations are never overwritten, `pb_types_generate` and
+`pb_go_migration_generate` block reserved directories (`pb_hooks`,
+`pb_migrations`, `pb_data`), and only previously generated files with our
+header are replaced.
 
 MCP resources expose live instance schema, collection, rules, and filter syntax
 data, and follow the same toolsets (`schema`, `rules`) and tool policies as the
-matching tools. Prompts provide schema, security, debugging, migration, and query
-workflows.
+matching tools. Prompts provide schema, security, debugging, JS/Go migration,
+Go hook/route, and query workflows.
+
+### Using with Go-extended PocketBase
+
+When building a custom PocketBase server in Go (`v0.43+`):
+
+1. Enable `PB_MCP_TOOLSETS=all` (or include `dev`, `admin`, `sql`) against your local dev instance.
+2. Generate typed Go wrappers and field constants with `pb_types_generate` (`language: "go"`, `goStyle: "proxy" | "struct" | "both"`).
+3. Export live Admin UI/MCP schema changes into Go migrations via `pb_go_migration_generate`.
+4. Smoke-test custom Go `se.Router` endpoints as `guest`, impersonated `user`, or `superuser` using `pb_custom_send`, inspect Go cron jobs via `pb_crons_list` / `pb_cron_run`, and debug handler logs via `pb_logs_list`.
 
 Streamable HTTP is optional:
 

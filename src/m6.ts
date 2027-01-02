@@ -194,18 +194,43 @@ export function registerM6Extras(
     "write_migration",
     {
       title: "Write a PocketBase migration",
-      description: "Create a migration with explicit up and down logic.",
+      description: "Create a JS or Go migration with explicit up and down logic.",
       argsSchema: z.object({
         description: z.string().min(1),
+        target: z.enum(["js", "go"]).optional(),
         instance: z.string().min(1).optional(),
       }),
     },
-    ({ description, instance }) => ({
+    ({ description, target, instance }) => ({
       messages: [{
         role: "user",
         content: {
           type: "text",
-          text: `Write a PocketBase 0.43.3 JS migration for instance ${instance ?? "default"}: ${description}\nInclude up and down functions, preserve existing field IDs, and avoid data-loss operations unless confirmed.`,
+          text: target === "go"
+            ? `Write a PocketBase 0.43.3+ Go migration for instance ${instance ?? "default"}: ${description}\nUse m.Register(func(app core.App) error { ... }, ...) with modern core.App APIs (do not use legacy Dao()), preserve existing field IDs, and avoid data-loss operations unless confirmed.`
+            : `Write a PocketBase 0.43.3+ JS migration for instance ${instance ?? "default"}: ${description}\nInclude up and down functions, preserve existing field IDs, and avoid data-loss operations unless confirmed.`,
+        },
+      }],
+    }),
+  );
+
+  server.registerPrompt(
+    "write_go_hook",
+    {
+      title: "Write a PocketBase Go hook, route, or cron",
+      description: "Implement a PocketBase v0.43+ Go hook, custom route, or cron job using core.App.",
+      argsSchema: z.object({
+        description: z.string().min(1),
+        kind: z.enum(["route", "hook", "cron"]).optional(),
+        instance: z.string().min(1).optional(),
+      }),
+    },
+    ({ description, kind, instance }) => ({
+      messages: [{
+        role: "user",
+        content: {
+          type: "text",
+          text: `Write a PocketBase 0.43.3+ Go ${kind ?? "hook/route"} for instance ${instance ?? "default"}: ${description}\nUse modern core.App, app.OnServe().BindFunc / se.Router / core.RequestEvent, app.OnRecord* hooks, or app.Cron().MustAdd (never legacy v0.22 Dao or echo.Context APIs). Use pb_types_generate (language: "go") for typed record access and pb_custom_send to test custom routes.`,
         },
       }],
     }),
