@@ -716,7 +716,7 @@ export function registerAuthRulesFileTools(
     server.registerTool(
       "pb_external_auth_unlink",
       {
-        description: "Delete one external-auth link by external-auth record ID. Requires write/admin mode and confirmation.",
+        description: "Delete one external-auth link by external-auth record ID. Requires admin mode and confirmation.",
         inputSchema: z.object({
           instance: instanceInput,
           id: z.string().min(1).max(255),

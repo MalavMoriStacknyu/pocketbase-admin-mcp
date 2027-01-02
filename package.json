@@ -1,6 +1,6 @@
 {
   "name": "pocketbase-admin-mcp",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "MCP server for PocketBase administration: schema, records, auth, rules, files, backups, SQL, and dev workflows with safety guardrails",
   "license": "MIT",
   "repository": {
@@ -12,26 +12,17 @@
     "url": "https://github.com/MalavMoriStacknyu/pocketbase-admin-mcp/issues"
   },
   "keywords": [
+    "pocketbase",
     "mcp",
     "mcp-server",
     "model-context-protocol",
-    "pocketbase",
-    "pocketbase-mcp",
-    "pocketbase-admin",
-    "pocketbase-typegen",
-    "golang",
-    "go",
-    "custom-routes",
-    "database",
     "sqlite",
     "baas",
-    "backend-as-a-service",
-    "schema-management",
     "migrations",
-    "ai-tools",
+    "typescript",
+    "golang",
     "claude",
-    "cursor",
-    "typescript"
+    "cursor"
   ],
   "engines": {
     "node": ">=24"
