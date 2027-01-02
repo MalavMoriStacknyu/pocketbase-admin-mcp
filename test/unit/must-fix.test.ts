@@ -39,6 +39,7 @@ beforeAll(async () => {
       : path.endsWith("auth-with-otp") || path.includes("/impersonate/") ? { token: jwt("user"), record: {} }
       : path === "/api/files/token" ? { token: "superuser-file-token" }
       : path === "/api/settings" ? { batch: { enabled: true, maxRequests: 50 } }
+      : path === "/api/settings/apple/generate-client-secret" ? { secret: "apple-jwt-secret" }
       : path === "/api/batch" ? []
       : path === "/api/collections" ? {
           page: 1,
@@ -684,5 +685,41 @@ describe("audit regressions", () => {
       tool: "pb_collections_list",
       outcome: "denied",
     }));
+  });
+
+  it("previews, confirms, returns secret, and redacts privateKey in audit for pb_settings_generate_apple_secret", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const appleDir = await mkdtemp(join(stateDir, "apple-"));
+    const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_STATE_DIR: appleDir });
+
+    const args = {
+      clientId: "com.example.app",
+      teamId: "TEAM123456",
+      keyId: "KEY1234567",
+      privateKey: "-----BEGIN PRIVATE KEY-----\nSECRET_KEY_MATERIAL\n-----END PRIVATE KEY-----",
+      duration: 3600,
+    };
+
+    const preview = await call("pb_settings_generate_apple_secret", args);
+    expect(preview.error).toBe(false);
+    expect(preview.data.action).toBe("preview");
+    expect(preview.data.confirm_token).toBeTypeOf("string");
+    expect(preview.text).not.toContain("SECRET_KEY_MATERIAL");
+    expect(seen.some((line) => line.includes("/apple/generate-client-secret"))).toBe(false);
+
+    const confirmed = await call("pb_settings_generate_apple_secret", {
+      ...args,
+      confirm_token: preview.data.confirm_token,
+    });
+    expect(confirmed.error).toBe(false);
+    expect(confirmed.data.secret).toBe("apple-jwt-secret");
+    expect(confirmed.text).toContain("apple-jwt-secret");
+    expect(seen).toContain("POST /api/settings/apple/generate-client-secret admin");
+
+    const auditText = await readFile(join(appleDir, "audit.jsonl"), "utf8");
+    expect(auditText).toContain('"tool":"pb_settings_generate_apple_secret"');
+    expect(auditText).toContain('"privateKey":"[REDACTED]"');
+    expect(auditText).not.toContain("SECRET_KEY_MATERIAL");
+    expect(auditText).not.toContain("apple-jwt-secret");
   });
 });

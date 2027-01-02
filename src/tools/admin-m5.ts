@@ -4,6 +4,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
+import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation, requireConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { prepareWritePath, writeContents } from "../util/paths.js";
@@ -180,6 +181,97 @@ export function registerAdminTools(
           { filesystem },
           () => client.pb.settings.testS3(filesystem),
         );
+      } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "pb_settings_generate_apple_secret",
+    {
+      description: "Generate a short-lived Apple OAuth2 client secret JWT. Admin mode only with confirmation; returns a credential that must not be logged.",
+      inputSchema: z.object({
+        instance: instanceInput,
+        clientId: z.string().min(1).max(255),
+        teamId: z.string().min(1).max(255),
+        keyId: z.string().min(1).max(255),
+        privateKey: z.string().min(1).max(16_384),
+        duration: z.number().int().min(1).max(15_777_000).default(15_552_000),
+        confirm_token: z.string().min(1).max(4096).optional(),
+      }),
+      outputSchema: toolOutputSchema,
+      annotations: writeAnnotations,
+    },
+    async ({ instance, clientId, teamId, keyId, privateKey, duration, confirm_token }) => {
+      try {
+        const { name, client } = instanceClient(clients, instance, "admin");
+        const args = { clientId, teamId, keyId, privateKey, duration };
+        const preview = { clientId, teamId, keyId, duration };
+        const pending = await requireConfirmation({
+          stateDir: config.stateDir,
+          secret: config.confirmationSecret,
+          token: confirm_token,
+          instance: name,
+          action: "pb_settings_generate_apple_secret",
+          args,
+          preview,
+          message: "Apple client secret generation preview; call again with confirm_token.",
+        });
+        if (pending) return pending;
+
+        let generated: { secret: string };
+        try {
+          generated = await client.write(() =>
+            client.pb.settings.generateAppleClientSecret(
+              clientId,
+              teamId,
+              keyId,
+              privateKey,
+              duration,
+            ));
+        } catch (error) {
+          const message = errorMessage(error);
+          try {
+            await appendAudit(config.stateDir, {
+              instance: name,
+              tool: "pb_settings_generate_apple_secret",
+              arguments: args,
+              outcome: "failure",
+            });
+          } catch (auditError) {
+            return toolError(`${message} Audit logging also failed: ${errorMessage(auditError)}`);
+          }
+          return toolError(message);
+        }
+
+        await appendAudit(config.stateDir, {
+          instance: name,
+          tool: "pb_settings_generate_apple_secret",
+          arguments: args,
+          outcome: "success",
+        });
+
+        return {
+          content: [{
+            type: "text" as const,
+            text: "Apple OAuth2 client secret (a credential, deliberately not redacted; do not log it): " +
+              generated.secret,
+          }],
+          structuredContent: {
+            summary: `Apple OAuth2 client secret generated (instance "${name}")`,
+            data: {
+              secret: generated.secret,
+              clientId,
+              teamId,
+              keyId,
+              duration,
+            },
+            truncated: false,
+            truncationNotice: null,
+            untrustedDataNotice: "This is an access credential; do not log or expose it.",
+          },
+        };
       } catch (error) {
         return toolError(errorMessage(error));
       }

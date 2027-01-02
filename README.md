@@ -373,7 +373,7 @@ Confirmation-gated tools:
 - **Records:** `pb_record_delete`, `pb_records_bulk_update`, `pb_records_bulk_delete`, `pb_records_import`, `pb_records_seed`, delete batches in `pb_records_batch`, and `_superusers` writes in `pb_record_create`, `pb_record_update`, and `pb_records_batch`.
 - **Schema:** `pb_collection_delete`, `pb_collection_truncate`, `pb_field_remove`, `pb_field_update` (type changes), `pb_index_remove`, `pb_schema_import` (with `deleteMissing` or newly public/unauthenticated rules), and `pb_collection_create` / `pb_collection_update` when opening public/unauthenticated rules.
 - **Auth, rules & files:** `pb_user_confirm_verification`, `pb_user_confirm_password_reset`, `pb_user_request_email_change`, `pb_user_confirm_email_change`, `pb_user_auth_otp`, `pb_user_impersonate`, `pb_external_auth_unlink`, `_superusers` writes in `pb_user_create` / `pb_user_update`, `pb_rules_set` (public/unauthenticated rule changes), and `pb_file_remove`.
-- **Admin & SQL:** `pb_settings_update` (sensitive settings including `meta`, `rateLimits`, `trustedProxy`, `logs`, `smtp`, `s3`, `oauth2`, `mfa`, `otp`, `auth`, `password`, `secret`, `token`, `email`, `backup`, `cors`, `batch`, and `security`), `pb_logs_truncate`, `pb_sql_query`, `pb_backup_upload` (overwrite), `pb_backup_restore`, and `pb_backup_delete`.
+- **Admin & SQL:** `pb_settings_update` (sensitive settings including `meta`, `rateLimits`, `trustedProxy`, `logs`, `smtp`, `s3`, `oauth2`, `mfa`, `otp`, `auth`, `password`, `secret`, `token`, `email`, `backup`, `cors`, `batch`, and `security`), `pb_settings_generate_apple_secret`, `pb_logs_truncate`, `pb_sql_query`, `pb_backup_upload` (overwrite), `pb_backup_restore`, and `pb_backup_delete`.
 - **Dev:** `pb_migration_create` and `pb_hook_scaffold` (both initial creation and overwrites).
 
 ## Schema tools (M3)
@@ -439,7 +439,8 @@ Enable the `admin` toolset for settings, logs, crons, and backups. Enable the
 `sql` toolset separately for `pb_sql_query`.
 
 - Settings: `pb_settings_get`, `pb_settings_update`,
-  `pb_settings_test_email`, `pb_settings_test_s3`
+  `pb_settings_test_email`, `pb_settings_test_s3`,
+  `pb_settings_generate_apple_secret`
 - Logs: `pb_logs_list`, `pb_log_get`, `pb_logs_stats`, `pb_logs_truncate`
 - Crons: `pb_crons_list`, `pb_cron_run`
 - SQL: `pb_sql_query`

@@ -1497,6 +1497,7 @@ describe("PocketBase MCP stdio integration", () => {
       "pb_settings_update",
       "pb_settings_test_email",
       "pb_settings_test_s3",
+      "pb_settings_generate_apple_secret",
       "pb_logs_list",
       "pb_log_get",
       "pb_logs_stats",
@@ -1530,6 +1531,30 @@ describe("PocketBase MCP stdio integration", () => {
     });
     expect(sensitiveSettingsPreview.isError).not.toBe(true);
     expect(JSON.stringify(sensitiveSettingsPreview)).toContain("confirm_token");
+
+    const { generateKeyPairSync } = await import("node:crypto");
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const appleArgs = {
+      clientId: "com.example.mcp",
+      teamId: "TEAM123456",
+      keyId: "KEY1234567",
+      privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      duration: 3600,
+    };
+    const applePreview = await m5Client.callTool({
+      name: "pb_settings_generate_apple_secret",
+      arguments: appleArgs,
+    });
+    expect(applePreview.isError).not.toBe(true);
+    const appleToken = (applePreview.structuredContent as {
+      data: { confirm_token: string };
+    }).data.confirm_token;
+    const appleResult = await m5Client.callTool({
+      name: "pb_settings_generate_apple_secret",
+      arguments: { ...appleArgs, confirm_token: appleToken },
+    });
+    expect(appleResult.isError, JSON.stringify(appleResult)).not.toBe(true);
+    expect((appleResult.structuredContent as { data: { secret: string } }).data.secret.split(".").length).toBe(3);
 
     const logs = await m5Client.callTool({
       name: "pb_logs_list",
