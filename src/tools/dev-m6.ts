@@ -9,7 +9,7 @@ import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
 import { requireConfirmation } from "../safety/confirmation.js";
 import { stripHiddenRecordFields } from "../safety/field-exposure.js";
-import { toolOutputSchema, toolResult } from "../util/output.js";
+import { redactSecrets, toolOutputSchema, toolResult } from "../util/output.js";
 import { isWithin, prepareWritePath, writeContents } from "../util/paths.js";
 import { generateGoMigration } from "../util/go-migration.js";
 import {
@@ -295,7 +295,8 @@ export function registerDevTools(
           );
         }
 
-        const source = generateGoMigration(collections, {
+        const redactedCollections = redactSecrets(collections) as SchemaCollection[];
+        const source = generateGoMigration(redactedCollections, {
           packageName,
           singleCollection: Boolean(collection),
         });

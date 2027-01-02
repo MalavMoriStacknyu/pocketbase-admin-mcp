@@ -187,4 +187,62 @@ describe("pb_go_migration_generate MCP tool", () => {
       arguments: { outputPath: "go_migrations/1_init.go" },
     })).isError).not.toBe(true);
   });
+
+  it("redacts unexpected secret-named properties before embedding schemas in Go migrations", async () => {
+    const secretServer = createHttp((req, res) => {
+      const path = (req.url ?? "").split("?")[0]!;
+      res.setHeader("content-type", "application/json");
+      if (path === "/api/collections/users" || path === "/api/collections") {
+        const col = {
+          ...authUsers,
+          authToken: { duration: 604800, secret: "super-secret-signing-key" },
+        };
+        res.end(JSON.stringify(
+          path === "/api/collections"
+            ? { page: 1, perPage: 500, totalItems: 1, totalPages: 1, items: [col] }
+            : col,
+        ));
+        return;
+      }
+      res.end(JSON.stringify({}));
+    });
+    await new Promise<void>((resolve) => secretServer.listen(0, "127.0.0.1", resolve));
+    const secretUrl = `http://127.0.0.1:${(secretServer.address() as { port: number }).port}`;
+    const dataDir = await mkdtemp(join(stateDir, "secret-data-"));
+    try {
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      const config = loadConfig({
+        PB_URL: secretUrl,
+        PB_TOKEN: jwt,
+        PB_MCP_MODE: "readonly",
+        PB_MCP_TOOLSETS: "dev",
+        PB_MCP_DATA_DIR: dataDir,
+        PB_MCP_STATE_DIR: stateDir,
+      });
+      await createServer(config, createClients(config)).connect(serverSide);
+      const client = new Client({ name: "test", version: "1.0.0" });
+      await client.connect(clientSide);
+
+      const inline = await client.callTool({
+        name: "pb_go_migration_generate",
+        arguments: { collection: "users" },
+      });
+      expect(inline.isError).not.toBe(true);
+      const source = (inline.structuredContent as { data: { source: string } }).data.source;
+      expect(source).not.toContain("super-secret-signing-key");
+      expect(source).toContain("[REDACTED]");
+
+      const written = await client.callTool({
+        name: "pb_go_migration_generate",
+        arguments: { outputPath: "go_migrations/2_users.go" },
+      });
+      expect(written.isError).not.toBe(true);
+      const fileText = await readFile(join(dataDir, "go_migrations/2_users.go"), "utf8");
+      expect(fileText).not.toContain("super-secret-signing-key");
+      expect(fileText).toContain("[REDACTED]");
+    } finally {
+      secretServer.closeAllConnections();
+      secretServer.close();
+    }
+  });
 });

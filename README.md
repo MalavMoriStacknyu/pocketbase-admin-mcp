@@ -448,8 +448,8 @@ preview and a five-minute, single-use `confirm_token`, then call the same tool
 again with that `confirm_token` and identical arguments.
 
 Confirmation-gated tools:
-- **Records:** `pb_record_delete`, `pb_records_bulk_update`, `pb_records_bulk_delete`, `pb_records_import`, `pb_records_seed`, delete batches in `pb_records_batch`, `_superusers` writes in `pb_record_create`, `pb_record_update`, and `pb_records_batch`, and credential/email/verification updates on auth collections in `pb_record_update`.
-- **Schema:** `pb_collection_delete`, `pb_collection_truncate`, `pb_field_remove`, `pb_field_update` (type changes), `pb_index_remove`, `pb_schema_import` (with `deleteMissing`, rule changes, or newly public/unauthenticated rules), `pb_collection_update` (field removals or any rule change), and `pb_collection_create` when opening public/unauthenticated rules.
+- **Records:** `pb_record_delete`, `pb_records_bulk_update`, `pb_records_bulk_delete`, `pb_records_import`, `pb_records_seed`, delete batches in `pb_records_batch`, `_superusers` writes in `pb_record_create`, `pb_record_update`, and `pb_records_batch`, and credential/email/verification updates on auth collections in `pb_record_update` and `pb_records_batch` (`update`/`upsert`).
+- **Schema:** `pb_collection_delete`, `pb_collection_truncate`, `pb_field_remove`, `pb_field_update` (type changes, unhiding hidden fields, or constraint narrowing), `pb_index_remove`, `pb_schema_import` (with `deleteMissing`, rule changes, newly public/unauthenticated rules, `viewQuery` changes, unhiding hidden fields, or constraint narrowing), `pb_collection_update` (field removals, unhiding hidden fields, constraint narrowing, rule changes, or `viewQuery` changes), and `pb_collection_create` (opening public/unauthenticated rules or defining a `viewQuery`).
 - **Auth, rules & files:** `pb_user_confirm_verification`, `pb_user_confirm_password_reset`, `pb_user_request_email_change`, `pb_user_confirm_email_change`, `pb_user_auth_otp`, `pb_user_impersonate`, `pb_external_auth_unlink`, `_superusers` writes in `pb_user_create` / `pb_user_update`, auth credential/email/verification updates in `pb_user_update`, `pb_rules_set` (any rule change), and `pb_file_remove`.
 - **Admin & SQL:** `pb_settings_update` (sensitive settings including `meta`, `rateLimits`, `trustedProxy`, `logs`, `smtp`, `s3`, `oauth2`, `mfa`, `otp`, `auth`, `password`, `secret`, `token`, `email`, `backup`, `cors`, `batch`, and `security`), `pb_settings_generate_apple_secret`, `pb_logs_truncate`, `pb_cron_run`, `pb_sql_query`, `pb_view_preview`, `pb_backup_download` (when overwriting an existing file), `pb_backup_upload` (overwrite), `pb_backup_restore`, and `pb_backup_delete`.
 - **Dev & custom routes:** `pb_migration_create`, `pb_hook_scaffold` (both initial creation and overwrites), and `pb_custom_send` (mutating HTTP methods `POST`, `PUT`, `PATCH`, `DELETE`).
@@ -470,13 +470,18 @@ All schema mutations accept `dry_run`. Creating a collection that opens a rule
 to public or unauthenticated access (`""`, tautologies such as `id != ''` /
 `1 = 1` / `true`, `@request.auth.id = ''`, or `||` branches without
 `@request.auth`), or changing any rule in `pb_collection_update` /
-`pb_schema_import`, requires `confirm_token`. Collection and field updates preserve
-existing field IDs; replacing a collection's `fields` array drops omitted
-fields. Field removal, field type changes, collection deletion, truncation,
-index removal, and schema import with `deleteMissing` require confirmation and
-preview loss counts (`pb_collection_truncate` and `pb_collection_delete` include
-`cascadeDelete` child counts). Automatic pre-change backups default to enabled
-for destructive schema operations (`create_backup: false` disables).
+`pb_schema_import`, requires `confirm_token`. `pb_collection_create`,
+`pb_collection_update`, and `pb_schema_import` also block system tables in
+`viewQuery` and require `confirm_token` for `viewQuery` definitions/changes.
+Collection and field updates preserve existing field IDs; replacing a
+collection's `fields` array drops omitted fields. Field removal, field type
+changes, unhiding a `hidden: true` field, narrowing field constraints
+(`maxSelect`, `max`, `min`, `onlyInt`, or removing `values`), collection
+deletion, truncation, index removal, and schema import with `deleteMissing`
+require confirmation and preview loss/exposure details (`pb_collection_truncate`
+and `pb_collection_delete` include `cascadeDelete` child counts). Automatic
+pre-change backups default to enabled for destructive schema operations
+(`create_backup: false` disables).
 
 ### Auth, rules, and file tools
 
@@ -500,7 +505,7 @@ request/confirmation, OTP authentication, impersonation, external-auth unlink,
 and any rule change in `pb_rules_set` require confirmation. `pb_rules_audit`
 flags public, tautological (`id != ''`, `1 = 1`), guest-only
 (`@request.auth.id = ''`), and unauthenticated rules (including `||` branches
-lacking `@request.auth`).
+lacking `@request.auth`), including `publicManageRule` on auth collections.
 `pb_rules_test` runs real requests as a guest unless `asUser: {collection, id}`
 is provided; `recordId` selects the record to view, update, or delete.
 `pb_user_impersonate` is the only tool in this group that returns an auth token
@@ -510,7 +515,10 @@ File paths are restricted to resolved paths inside the instance's
 `PB_MCP_DATA_DIR` outside PocketBase reserved directories at any segment
 (`pb_hooks`, `pb_migrations`, `pb_data`); symlinks, traversal, and pointing
 `PB_MCP_DATA_DIR` inside or over a PocketBase `pb_data` / nested `pb_*` tree
-are rejected. Downloads never overwrite existing files.
+are rejected. Downloads never overwrite existing files (`pb_file_download` and
+`pb_backup_download` restrict redirects to the same origin or non-private
+`https://` hosts, enforce a 500 MB stream cap, and scrub `?token=` parameters
+from errors).
 `pb_file_url` builds unauthenticated public URLs only; use `pb_file_download`
 with `protected: true` for private files.
 
