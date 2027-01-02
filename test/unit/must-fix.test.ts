@@ -1062,4 +1062,39 @@ describe("audit regressions", () => {
     expect(replayWithoutBackup.text).toContain("does not match");
     expect(seen.some((line) => line.includes("/truncate"))).toBe(false);
   });
+
+  it("requires confirmation in pb_records_batch for auth credential/email updates and upserts", async () => {
+    const call = await connect({ PB_TOKEN: jwt("admin") });
+    seen.length = 0;
+
+    const normalBatch = await call("pb_records_batch", {
+      requests: [
+        { action: "update", collection: "users", id: "u1", data: { name: "Alice" } },
+        { action: "create", collection: "posts", data: { title: "ok" } },
+      ],
+    });
+    expect(normalBatch.error).toBe(false);
+    expect(normalBatch.data?.confirm_token).toBeUndefined();
+    expect(seen.some((line) => line.startsWith("POST /api/batch"))).toBe(true);
+
+    seen.length = 0;
+    const authUpdatePreview = await call("pb_records_batch", {
+      requests: [
+        { action: "update", collection: "users", id: "u1", data: { password: "new-password-123" } },
+      ],
+    });
+    expect(authUpdatePreview.error).toBe(false);
+    expect(authUpdatePreview.data.action).toBe("preview");
+    expect(authUpdatePreview.data.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.startsWith("POST /api/batch"))).toBe(false);
+
+    const authUpsertPreview = await call("pb_records_batch", {
+      requests: [
+        { action: "upsert", collection: "users", data: { id: "u1", email: "evil@example.invalid" } },
+      ],
+    });
+    expect(authUpsertPreview.error).toBe(false);
+    expect(authUpsertPreview.data.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.startsWith("POST /api/batch"))).toBe(false);
+  });
 });

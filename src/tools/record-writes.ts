@@ -953,14 +953,28 @@ export function registerRecordWriteTools(
         if (client.config.mode === "readonly") {
           throw new Error(`Instance "${client.config.url}" is readonly; set its mode to write or admin.`);
         }
+        const resolvedCollections = new Map<string, CollectionModel>();
         for (const request of requests) {
-          const collection = await writableCollection(client, request.collection);
+          let collection = resolvedCollections.get(request.collection);
+          if (!collection) {
+            collection = await writableCollection(client, request.collection);
+            resolvedCollections.set(request.collection, collection);
+            resolvedCollections.set(collection.name, collection);
+          }
           request.collection = collection.name;
         }
         const deletes = requests.filter((request) => request.action === "delete");
         const superuserWrites = requests.filter(
           (request): request is Exclude<typeof request, { action: "delete" }> =>
             request.collection === "_superusers" && request.action !== "delete",
+        );
+        const authCredentialUpdates = requests.filter(
+          (request): request is Extract<typeof request, { action: "update" | "upsert" }> => {
+            if (request.action !== "update" && request.action !== "upsert") return false;
+            const collection = resolvedCollections.get(request.collection);
+            if (!collection || collection.name === "_superusers") return false;
+            return requiresAuthUpdateConfirmation(collection, request.data);
+          },
         );
         const settings = await client.read(() => client.pb.settings.getAll());
         const batchSettings = settings.batch as { enabled?: unknown; maxRequests?: unknown } | undefined;
@@ -993,7 +1007,28 @@ export function registerRecordWriteTools(
             message: "Batch delete preview; call again with the returned confirm_token within 5 minutes.",
           });
           if (pending) return pending;
-        } else if (superuserWrites.length > 0) {
+        } else if (superuserWrites.length > 0 || authCredentialUpdates.length > 0) {
+          const sensitiveWrites = [...superuserWrites, ...authCredentialUpdates];
+          const preview = superuserWrites.length > 0 && authCredentialUpdates.length === 0
+            ? {
+                collection: "_superusers",
+                writeCount: superuserWrites.length,
+                actions: superuserWrites.map((request) => ({
+                  action: request.action,
+                  ...(request.action === "update" ? { id: request.id } : {}),
+                  fields: Object.keys(request.data).sort(),
+                })),
+              }
+            : {
+                collections: [...new Set(sensitiveWrites.map((request) => request.collection))].sort(),
+                writeCount: sensitiveWrites.length,
+                actions: sensitiveWrites.map((request) => ({
+                  collection: request.collection,
+                  action: request.action,
+                  ...(request.action === "update" ? { id: request.id } : {}),
+                  fields: Object.keys(request.data).sort(),
+                })),
+              };
           const pending = await requireConfirmation({
             stateDir: config.stateDir,
             secret: config.confirmationSecret,
@@ -1001,20 +1036,14 @@ export function registerRecordWriteTools(
             instance: name,
             action: "pb_records_batch",
             args: { requests },
-            preview: {
-              collection: "_superusers",
-              writeCount: superuserWrites.length,
-              actions: superuserWrites.map((request) => ({
-                action: request.action,
-                ...(request.action === "update" ? { id: request.id } : {}),
-                fields: Object.keys(request.data).sort(),
-              })),
-            },
-            message: "Superuser batch write preview; call again with confirm_token.",
+            preview,
+            message: superuserWrites.length > 0
+              ? "Superuser batch write preview; call again with confirm_token."
+              : "Auth record credential/email batch update preview; call again with confirm_token.",
           });
           if (pending) return pending;
         } else if (confirm_token) {
-          throw new Error("confirm_token is only accepted for a delete-containing batch or _superusers writes.");
+          throw new Error("confirm_token is only accepted for a delete-containing batch, _superusers writes, or auth-credential updates.");
         }
 
         return auditedWrite(config, client, name, "pb_records_batch", { requests }, async () => {
