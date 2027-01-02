@@ -6,7 +6,11 @@ import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation, requireConfirmation } from "../safety/confirmation.js";
-import { assertNoSensitiveFieldReferences } from "../safety/field-exposure.js";
+import {
+  assertNoSensitiveFieldReferences,
+  stripHiddenBatchFields,
+  stripHiddenRecordFields,
+} from "../safety/field-exposure.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { redactSecrets, toolOutputSchema, toolResult } from "../util/output.js";
 import { prepareWritePath, writeContents } from "../util/paths.js";
@@ -411,7 +415,8 @@ export function registerRecordWriteTools(
           records.push(...result.items as unknown as Record<string, unknown>[]);
         }
 
-        const safeRecords = redactSecrets(records) as Record<string, unknown>[];
+        const strippedRecords = await stripHiddenRecordFields(client, resolved.name, records);
+        const safeRecords = redactSecrets(strippedRecords) as Record<string, unknown>[];
         const source = format === "csv"
           ? serializeCsvRows(safeRecords)
           : JSON.stringify(safeRecords, null, 2);
@@ -519,7 +524,7 @@ export function registerRecordWriteTools(
           async () => {
             const batch = client.pb.createBatch();
             for (const row of rows) batch.collection(resolved.name).create(row);
-            return batch.send();
+            return stripHiddenBatchFields(client, resolved.name, await batch.send());
           },
         );
       } catch (error) {
@@ -641,7 +646,7 @@ export function registerRecordWriteTools(
           async () => {
             const batch = client.pb.createBatch();
             for (const row of rows) batch.collection(resolved.name).create(row);
-            return batch.send();
+            return stripHiddenBatchFields(client, resolved.name, await batch.send());
           },
         );
       } catch (error) {
@@ -682,8 +687,12 @@ export function registerRecordWriteTools(
         } else if (confirm_token) {
           throw new Error("confirm_token is only accepted for _superusers writes.");
         }
-        return auditedWrite(config, client, name, "pb_record_create", { collection: resolved.name, data }, () =>
-          client.pb.collection(resolved.name).create(data));
+        return auditedWrite(config, client, name, "pb_record_create", { collection: resolved.name, data }, async () =>
+          stripHiddenRecordFields(
+            client,
+            resolved.name,
+            await client.pb.collection(resolved.name).create(data),
+          ));
       } catch (error) {
         return toolError(errorMessage(error));
       }
@@ -723,8 +732,12 @@ export function registerRecordWriteTools(
         } else if (confirm_token) {
           throw new Error("confirm_token is only accepted for _superusers writes.");
         }
-        return auditedWrite(config, client, name, "pb_record_update", { collection: resolved.name, id, data }, () =>
-          client.pb.collection(resolved.name).update(id, data));
+        return auditedWrite(config, client, name, "pb_record_update", { collection: resolved.name, id, data }, async () =>
+          stripHiddenRecordFields(
+            client,
+            resolved.name,
+            await client.pb.collection(resolved.name).update(id, data),
+          ));
       } catch (error) {
         return toolError(errorMessage(error));
       }
@@ -829,7 +842,7 @@ export function registerRecordWriteTools(
             for (const id of latestIds) {
               batch.collection(resolved.name).update(id, data);
             }
-            return batch.send();
+            return stripHiddenBatchFields(client, resolved.name, await batch.send());
           },
         );
       } catch (error) {
@@ -1085,7 +1098,11 @@ export function registerRecordWriteTools(
             else if (request.action === "upsert") collectionBatch.upsert(request.data);
             else collectionBatch.delete(request.id);
           }
-          return batch.send();
+          return stripHiddenBatchFields(
+            client,
+            requests.map((request) => request.collection),
+            await batch.send(),
+          );
         });
       } catch (error) {
         return toolError(errorMessage(error));

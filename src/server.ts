@@ -13,7 +13,7 @@ import { registerCustomSendTools } from "./tools/custom-send.js";
 import { registerDevTools } from "./tools/dev-m6.js";
 import { registerM6Extras } from "./m6.js";
 import { isToolAllowed, isToolAllowedForAnyInstance, targetedInstances } from "./safety/tool-policy.js";
-import { assertNoSensitiveFieldReferences } from "./safety/field-exposure.js";
+import { assertNoSensitiveFieldReferences, stripHiddenRecordFields } from "./safety/field-exposure.js";
 import { toolOutputSchema, toolResult } from "./util/output.js";
 import { instanceClient, readAnnotations, toolError } from "./tools/shared.js";
 
@@ -319,13 +319,14 @@ export function createServer(config: AppConfig, clients = createClients(config))
           `Records from ${JSON.stringify(collection)} (page ${page})`,
           async (client) => {
             const compiledFilter = compileFilter(client, filter, filterParams);
-            return client.pb.collection(collection).getList(page, perPage, {
+            const result = await client.pb.collection(collection).getList(page, perPage, {
               ...(compiledFilter === undefined ? {} : { filter: compiledFilter }),
               ...(sort === undefined ? {} : { sort }),
               ...(expand === undefined ? {} : { expand }),
               ...(fields === undefined ? {} : { fields }),
               skipTotal,
             });
+            return stripHiddenRecordFields(client, collection, result);
           },
           (client) =>
             assertNoSensitiveFieldReferences(client, collection, {
@@ -349,8 +350,10 @@ export function createServer(config: AppConfig, clients = createClients(config))
         annotations: readAnnotations,
       },
       async ({ instance, collection, id, fields }) =>
-        readTool(clients, instance, `Record ${JSON.stringify(id)} from ${JSON.stringify(collection)}`, (client) =>
-          client.pb.collection(collection).getOne(id, fields === undefined ? {} : { fields })),
+        readTool(clients, instance, `Record ${JSON.stringify(id)} from ${JSON.stringify(collection)}`, async (client) => {
+          const record = await client.pb.collection(collection).getOne(id, fields === undefined ? {} : { fields });
+          return stripHiddenRecordFields(client, collection, record);
+        }),
     );
 
     server.registerTool(
@@ -373,14 +376,16 @@ export function createServer(config: AppConfig, clients = createClients(config))
           clients,
           instance,
           `First matching record from ${JSON.stringify(collection)}`,
-          (client) =>
-            client.pb.collection(collection).getFirstListItem(
+          async (client) => {
+            const record = await client.pb.collection(collection).getFirstListItem(
               client.pb.filter(filter, filterParams),
               {
                 ...(expand === undefined ? {} : { expand }),
                 ...(fields === undefined ? {} : { fields }),
               },
-            ),
+            );
+            return stripHiddenRecordFields(client, collection, record);
+          },
           (client) =>
             assertNoSensitiveFieldReferences(client, collection, {
               filter: compileFilter(client, filter, filterParams),

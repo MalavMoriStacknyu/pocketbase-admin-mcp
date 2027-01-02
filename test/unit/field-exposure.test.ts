@@ -1,5 +1,5 @@
 import { createServer as createHttp, type Server } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -58,7 +58,33 @@ beforeAll(async () => {
     if (path.startsWith("/api/collections/")) {
       const rest = path.slice("/api/collections/".length);
       if (rest.endsWith("/records")) {
-        res.end(JSON.stringify({ page: 1, perPage: 30, totalItems: 0, totalPages: 0, items: [] }));
+        const colName = rest.split("/")[0]!;
+        const items = colName === "posts"
+          ? [{
+              id: "p1",
+              title: "Hello",
+              status: "published",
+              internalCode: "secret-internal",
+              expand: {
+                author: { id: "u1", name: "Alice", ssn: "123-45-6789", password: "hash" },
+              },
+            }]
+          : [];
+        res.end(JSON.stringify({ page: 1, perPage: 30, totalItems: items.length, totalPages: 1, items }));
+        return;
+      }
+      if (rest.includes("/records/")) {
+        const colName = rest.split("/")[0]!;
+        if (colName === "users") {
+          res.end(JSON.stringify({ id: "u1", name: "Alice", ssn: "123-45-6789", password: "hash" }));
+          return;
+        }
+        res.end(JSON.stringify({
+          id: "p1",
+          title: "Hello",
+          internalCode: "secret-internal",
+          expand: { author: { id: "u1", name: "Alice", ssn: "123-45-6789" } },
+        }));
         return;
       }
       const key = rest.split("/")[0]!;
@@ -95,7 +121,11 @@ async function connect(dataDir?: string) {
   return async (name: string, args: Record<string, unknown>) => {
     seenPaths.length = 0;
     const result = await client.callTool({ name, arguments: args });
-    return { error: result.isError === true, text: JSON.stringify(result.content) };
+    return {
+      error: result.isError === true,
+      text: JSON.stringify(result.content),
+      data: (result.structuredContent as { data?: unknown } | undefined)?.data,
+    };
   };
 }
 
@@ -203,5 +233,42 @@ describe("filter & sort field exposure guard", () => {
     await expect(
       assertNoSensitiveFieldReferences(client, "posts", { filter: "@collection._superusers.id != ''" }),
     ).rejects.toThrow(/readonly/i);
+  });
+
+  it("strips schema hidden fields from record reads, expanded relations, and exports", async () => {
+    const dataDir = await mkdtemp(join(stateDir, "hidden-strip-"));
+    const call = await connect(dataDir);
+
+    const userGot = await call("pb_record_get", { collection: "users", id: "u1" });
+    expect(userGot.error).toBe(false);
+    expect(userGot.data).toEqual({ id: "u1", name: "Alice" });
+    expect(userGot.text).not.toContain("123-45-6789");
+
+    const postList = await call("pb_records_list", { collection: "posts", expand: "author" });
+    expect(postList.error).toBe(false);
+    expect(postList.data).toMatchObject({
+      items: [{
+        id: "p1",
+        title: "Hello",
+        status: "published",
+        expand: { author: { id: "u1", name: "Alice" } },
+      }],
+    });
+    expect(postList.text).not.toContain("secret-internal");
+    expect(postList.text).not.toContain("123-45-6789");
+
+    const postFirst = await call("pb_record_first", { collection: "posts", filter: "status = 'published'" });
+    expect(postFirst.error).toBe(false);
+    expect(postFirst.text).not.toContain("secret-internal");
+    expect(postFirst.text).not.toContain("123-45-6789");
+
+    const exported = await call("pb_records_export", {
+      collection: "posts",
+      outputPath: "posts.json",
+    });
+    expect(exported.error).toBe(false);
+    const exportText = await readFile(join(dataDir, "posts.json"), "utf8");
+    expect(exportText).not.toContain("secret-internal");
+    expect(exportText).not.toContain("123-45-6789");
   });
 });

@@ -8,6 +8,7 @@ import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
 import { requireConfirmation } from "../safety/confirmation.js";
+import { stripHiddenRecordFields } from "../safety/field-exposure.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { isWithin, prepareWritePath, writeContents } from "../util/paths.js";
 import { generateGoMigration } from "../util/go-migration.js";
@@ -488,13 +489,25 @@ export function registerDevTools(
         clearTimeout(timeout);
         await unsubscribe();
         unsubscribe = undefined;
+        const sanitizedEvents = await Promise.all(
+          events.map(async (event) => {
+            if (event && typeof event === "object" && "record" in event) {
+              const entry = event as { record: unknown };
+              return {
+                ...entry,
+                record: await stripHiddenRecordFields(client, resolved.name, entry.record),
+              };
+            }
+            return event;
+          }),
+        );
         return toolResult(`Realtime watch completed (instance "${name}")`, {
           collection,
           topic,
           durationSeconds,
-          eventCount: events.length,
+          eventCount: sanitizedEvents.length,
           maxEvents,
-          events,
+          events: sanitizedEvents,
         });
       } catch (error) {
         if (unsubscribe) await unsubscribe().catch(() => undefined);

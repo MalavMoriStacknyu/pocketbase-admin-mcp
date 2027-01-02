@@ -7,6 +7,7 @@ import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation, requireConfirmation } from "../safety/confirmation.js";
+import { stripHiddenRecordFields } from "../safety/field-exposure.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { prepareWritePath, writeContents } from "../util/paths.js";
 import { isPublicOrUnauthenticatedRule, pickRules, publicRuleFields } from "../util/rules.js";
@@ -139,8 +140,12 @@ export function registerAuthRulesFileTools(
           } else if (confirm_token) {
             throw new Error("confirm_token is only accepted for _superusers writes.");
           }
-          return auditedWrite(config, client, name, "pb_user_create", { collection: resolved.name, data }, () =>
-            client.pb.collection(resolved.name).create(data));
+          return auditedWrite(config, client, name, "pb_user_create", { collection: resolved.name, data }, async () =>
+            stripHiddenRecordFields(
+              client,
+              resolved.name,
+              await client.pb.collection(resolved.name).create(data),
+            ));
         } catch (error) {
           return toolError(errorMessage(error));
         }
@@ -180,8 +185,12 @@ export function registerAuthRulesFileTools(
           } else if (confirm_token) {
             throw new Error("confirm_token is only accepted for _superusers writes.");
           }
-          return auditedWrite(config, client, name, "pb_user_update", { collection: resolved.name, id, data }, () =>
-            client.pb.collection(resolved.name).update(id, data));
+          return auditedWrite(config, client, name, "pb_user_update", { collection: resolved.name, id, data }, async () =>
+            stripHiddenRecordFields(
+              client,
+              resolved.name,
+              await client.pb.collection(resolved.name).update(id, data),
+            ));
         } catch (error) {
           return toolError(errorMessage(error));
         }
@@ -990,6 +999,10 @@ export function registerAuthRulesFileTools(
             testClient.authStore.clear();
           }
 
+          if (allowed && action !== "delete") {
+            result = await stripHiddenRecordFields(client, target.name, result);
+          }
+
           if (allowMutations) {
             await appendAudit(config.stateDir, {
               instance: name,
@@ -1052,7 +1065,12 @@ export function registerAuthRulesFileTools(
             field,
             sourcePath: source.resolved,
             filename: basename,
-          }, () => client.pb.collection(collection).update(id, form));
+          }, async () =>
+            stripHiddenRecordFields(
+              client,
+              collectionData.name,
+              await client.pb.collection(collection).update(id, form),
+            ));
         } catch (error) {
           return toolError(errorMessage(error));
         }
@@ -1178,8 +1196,12 @@ export function registerAuthRulesFileTools(
             preview,
           );
           const data = { [`${field}-`]: filename };
-          return auditedWrite(config, client, name, "pb_file_remove", args, () =>
-            client.pb.collection(collection).update(id, data));
+          return auditedWrite(config, client, name, "pb_file_remove", args, async () =>
+            stripHiddenRecordFields(
+              client,
+              collectionData.name,
+              await client.pb.collection(collection).update(id, data),
+            ));
         } catch (error) {
           return toolError(errorMessage(error));
         }

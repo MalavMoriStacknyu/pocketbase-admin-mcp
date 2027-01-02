@@ -179,3 +179,136 @@ export async function assertNoSensitiveFieldReferences(
     inspectPath(byKey, startCollection, path, readonlyMode);
   }
 }
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function hiddenFieldsSet(collection: CollectionModel | undefined): Set<string> {
+  const hidden = new Set<string>();
+  for (const field of collection?.fields ?? []) {
+    if (field.hidden === true) hidden.add(field.name);
+  }
+  return hidden;
+}
+
+function resolveExpandedCollection(
+  byKey: Map<string, CollectionModel>,
+  collection: CollectionModel | undefined,
+  expandKey: string,
+): CollectionModel | undefined {
+  if (collection) {
+    const field = collection.fields?.find((item) => item.name === expandKey);
+    if (field && field.type === "relation") {
+      const targetId = relationCollectionId(field);
+      if (targetId) return byKey.get(targetId);
+    }
+  }
+  const viaMatch = /^(.+)_via_([A-Za-z0-9_]+)$/.exec(expandKey);
+  if (viaMatch) {
+    return byKey.get(viaMatch[1]!);
+  }
+  return undefined;
+}
+
+function stripRecordObject(
+  byKey: Map<string, CollectionModel>,
+  collection: CollectionModel | undefined,
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  const hidden = hiddenFieldsSet(collection);
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (hidden.has(key)) continue;
+    if (key === "expand" && isPlainRecord(value)) {
+      const cleanedExpand: Record<string, unknown> = {};
+      for (const [expandKey, expandValue] of Object.entries(value)) {
+        const target = resolveExpandedCollection(byKey, collection, expandKey);
+        if (Array.isArray(expandValue)) {
+          cleanedExpand[expandKey] = expandValue.map((item) =>
+            isPlainRecord(item) ? stripRecordObject(byKey, target, item) : item,
+          );
+        } else if (isPlainRecord(expandValue)) {
+          cleanedExpand[expandKey] = stripRecordObject(byKey, target, expandValue);
+        } else {
+          cleanedExpand[expandKey] = expandValue;
+        }
+      }
+      cleaned.expand = cleanedExpand;
+      continue;
+    }
+    cleaned[key] = value;
+  }
+  return cleaned;
+}
+
+async function collectionMapFor(
+  client: PocketBaseClient,
+  collectionName: string,
+): Promise<Map<string, CollectionModel>> {
+  let byKey = await client.getCollectionMap();
+  if (!byKey.has(collectionName) && byKey.size > 0) {
+    client.invalidateCollectionsCache();
+    byKey = await client.getCollectionMap();
+  }
+  return byKey;
+}
+
+/**
+ * Strips fields marked `hidden: true` in the PocketBase collection schema from
+ * single records, paged list responses, record arrays, and expanded relations.
+ */
+export async function stripHiddenRecordFields<T>(
+  client: PocketBaseClient,
+  collectionName: string,
+  value: T,
+): Promise<T> {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return value;
+    const byKey = await collectionMapFor(client, collectionName);
+    const collection = byKey.get(collectionName);
+    return value.map((item) =>
+      isPlainRecord(item) ? stripRecordObject(byKey, collection, item) : item,
+    ) as T;
+  }
+  if (isPlainRecord(value) && Array.isArray(value.items)) {
+    if (value.items.length === 0) return value;
+    const byKey = await collectionMapFor(client, collectionName);
+    const collection = byKey.get(collectionName);
+    return {
+      ...value,
+      items: value.items.map((item) =>
+        isPlainRecord(item) ? stripRecordObject(byKey, collection, item) : item,
+      ),
+    } as T;
+  }
+  if (isPlainRecord(value)) {
+    const byKey = await collectionMapFor(client, collectionName);
+    const collection = byKey.get(collectionName);
+    return stripRecordObject(byKey, collection, value) as T;
+  }
+  return value;
+}
+
+/**
+ * Strips `hidden: true` fields from PocketBase batch response bodies.
+ */
+export async function stripHiddenBatchFields<T>(
+  client: PocketBaseClient,
+  collectionNames: string | string[],
+  result: T,
+): Promise<T> {
+  if (!Array.isArray(result)) return result;
+  const firstCollection = Array.isArray(collectionNames) ? collectionNames[0] : collectionNames;
+  if (!firstCollection) return result;
+  const byKey = await collectionMapFor(client, firstCollection);
+  return result.map((entry, index) => {
+    if (!isPlainRecord(entry) || !isPlainRecord(entry.body)) return entry;
+    const name = Array.isArray(collectionNames) ? collectionNames[index] : collectionNames;
+    const collection = name ? byKey.get(name) : undefined;
+    return {
+      ...entry,
+      body: stripRecordObject(byKey, collection, entry.body),
+    };
+  }) as T;
+}
