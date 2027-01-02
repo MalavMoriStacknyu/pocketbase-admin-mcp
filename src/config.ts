@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import * as z from "zod/v4";
+import { assertSafeDataDir } from "./util/paths.js";
 
 export const modes = ["readonly", "write", "admin"] as const;
 export const toolsets = [
@@ -279,6 +280,13 @@ export function loadConfig(
     throw error;
   }
 
+  const dataDir = values.PB_MCP_DATA_DIR
+    ? resolve(workingDirectory, values.PB_MCP_DATA_DIR)
+    : undefined;
+  if (dataDir) {
+    assertSafeDataDir(dataDir);
+  }
+
   return {
     instances,
     toolsets: enabledToolsets,
@@ -288,7 +296,7 @@ export function loadConfig(
     ...(parseToolPatterns(values.PB_MCP_DENY_TOOLS)
       ? { denyTools: parseToolPatterns(values.PB_MCP_DENY_TOOLS) }
       : {}),
-    ...(values.PB_MCP_DATA_DIR ? { dataDir: resolve(workingDirectory, values.PB_MCP_DATA_DIR) } : {}),
+    ...(dataDir ? { dataDir } : {}),
     stateDir: resolve(
       workingDirectory,
       values.PB_MCP_STATE_DIR ?? join(homedir(), ".local", "state", "pocketbase-mcp"),

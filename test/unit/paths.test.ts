@@ -34,7 +34,11 @@ describe("prepareWritePath", () => {
     expect(existsSync(join(root, "pb_data"))).toBe(false);
 
     expect(() => assertNotReserved(root, join(root, "pb_hooks_backup", "ok.txt"), "reserved")).not.toThrow();
-    expect(() => assertNotReserved(root, join(root, "exports", "pb_hooks", "ok.txt"), "reserved")).not.toThrow();
+    expect(() => assertNotReserved(root, join(root, "exports", "pb_hooks", "ok.txt"), "reserved")).toThrow();
+    expect(() => assertNotReserved(root, join(root, "backend", "pb_hooks", "x.pb.js"), "reserved")).toThrow();
+    expect(() => assertNotReserved(root, join(root, "backend", "pb_data", "data.db"), "reserved")).toThrow();
+    expect(() => assertNotReserved(root, join(root, "backend", "pb_migrations", "1.js"), "reserved")).toThrow();
+    await expect(prepareWritePath(root, "backend/pb_hooks/x.pb.js", "outside")).rejects.toThrow(/reserved/i);
     await expect(prepareWritePath(root, "pb_hooks_backup/ok.txt", "outside")).resolves.toBe(join(root, "pb_hooks_backup", "ok.txt"));
     await expect(prepareWritePath(root, "pb_migrations/1.js", "outside", { allowReserved: true })).resolves.toBe(join(root, "pb_migrations", "1.js"));
 

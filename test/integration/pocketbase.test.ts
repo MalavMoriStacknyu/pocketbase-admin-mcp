@@ -504,12 +504,14 @@ describe("PocketBase MCP stdio integration", () => {
     for (const key of ["PB_TOKEN", "PB_MCP_CONFIG", "PB_MCP_DATA_DIR", "PB_MCP_HTTP_TOKEN"]) {
       delete env[key];
     }
+    const writeDataDirectory = join(tempDirectory, "write-data");
+    await mkdir(writeDataDirectory);
     env.PB_URL = baseUrl;
     env.PB_EMAIL = adminEmail;
     env.PB_PASSWORD = adminPassword;
     env.PB_MCP_MODE = "write";
     env.PB_MCP_TOOLSETS = "core,schema,records,auth,rules";
-    env.PB_MCP_DATA_DIR = dataDirectory;
+    env.PB_MCP_DATA_DIR = writeDataDirectory;
     env.PB_MCP_DISPOSABLE = "true";
     env.PB_MCP_STATE_DIR = join(tempDirectory, "write-state");
     env.PB_MCP_CONFIRMATION_SECRET = "integration-confirmation-secret-123456";
@@ -621,7 +623,7 @@ describe("PocketBase MCP stdio integration", () => {
     });
     expect(seedExecuted.isError).not.toBe(true);
 
-    await writeFile(join(dataDirectory, "records-import.json"), JSON.stringify([
+    await writeFile(join(writeDataDirectory, "records-import.json"), JSON.stringify([
       { title: "Imported by MCP", secretToken: "import-secret" },
     ]));
     const importPreview = await writeClient.callTool({
@@ -1438,6 +1440,17 @@ describe("PocketBase MCP stdio integration", () => {
     });
     expect(publicUrl.isError).not.toBe(true);
     expect((publicUrl.structuredContent as { data: { url: string } }).data.url).toContain(actualFilename);
+
+    const nestedReservedDownload = await m4Client.callTool({
+      name: "pb_file_download",
+      arguments: {
+        collection: fileCollection.name,
+        id: fileRecord.id,
+        filename: actualFilename,
+        destinationPath: "backend/pb_hooks/evil.pb.js",
+      },
+    });
+    expect(nestedReservedDownload.isError).toBe(true);
 
     const downloaded = await m4Client.callTool({
       name: "pb_file_download",

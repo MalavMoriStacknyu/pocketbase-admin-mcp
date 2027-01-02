@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, existsSync, readdirSync, realpathSync } from "node:fs";
 import { mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -12,9 +12,62 @@ export function isWithin(root: string, candidate: string): boolean {
 export function assertNotReserved(root: string, resolved: string, message: string): void {
   const rel = relative(root, resolved);
   if (!rel || isAbsolute(rel)) return;
-  const firstSegment = rel.split(/[\\/]/)[0]?.toLowerCase();
-  if (firstSegment && RESERVED_PB_DIRS.has(firstSegment)) {
+  if (rel.split(/[\\/]/).some((segment) => RESERVED_PB_DIRS.has(segment.toLowerCase()))) {
     throw new Error(message);
+  }
+}
+
+function hasReservedSegment(targetPath: string): boolean {
+  return targetPath
+    .split(/[\\/]/)
+    .some((segment) => RESERVED_PB_DIRS.has(segment.toLowerCase()));
+}
+
+function containsUnsafePocketBaseTree(dir: string, depth: number): boolean {
+  if (depth > 3) return false;
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    const lower = entry.name.toLowerCase();
+    if (depth === 0 && lower === "data.db" && entry.isFile()) {
+      return true;
+    }
+    if (!entry.isDirectory()) continue;
+    if (lower === "pb_data") return true;
+    if (depth > 0 && RESERVED_PB_DIRS.has(lower)) return true;
+    if (containsUnsafePocketBaseTree(join(dir, entry.name), depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Ensures PB_MCP_DATA_DIR is not inside a PocketBase reserved directory and does not
+ * point at a PocketBase runtime data directory or project root with nested pb_* folders.
+ */
+export function assertSafeDataDir(dataDir: string): void {
+  const resolved = resolve(dataDir);
+  if (hasReservedSegment(resolved)) {
+    throw new Error(
+      "PB_MCP_DATA_DIR must not be inside a PocketBase reserved directory (pb_hooks, pb_migrations, pb_data).",
+    );
+  }
+  if (!existsSync(resolved)) return;
+  const real = realpathSync(resolved);
+  if (hasReservedSegment(real)) {
+    throw new Error(
+      "PB_MCP_DATA_DIR must not resolve inside a PocketBase reserved directory (pb_hooks, pb_migrations, pb_data).",
+    );
+  }
+  if (containsUnsafePocketBaseTree(real, 0)) {
+    throw new Error(
+      "PB_MCP_DATA_DIR must be a dedicated directory separate from PocketBase pb_data or nested pb_hooks/pb_migrations folders.",
+    );
   }
 }
 

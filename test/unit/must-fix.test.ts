@@ -260,35 +260,45 @@ describe("audit regressions", () => {
 
   it("blocks reserved PocketBase directories across file read/write tools in all modes", async () => {
     const { mkdir, writeFile } = await import("node:fs/promises");
-    const dataDir = await mkdtemp(join(stateDir, "reserved-"));
-    await mkdir(join(dataDir, "pb_hooks"), { recursive: true });
-    await mkdir(join(dataDir, "pb_migrations"), { recursive: true });
-    await mkdir(join(dataDir, "pb_data"), { recursive: true });
-    await mkdir(join(dataDir, "uploads"), { recursive: true });
-    await writeFile(join(dataDir, "pb_hooks", "secret.pb.js"), "// hook");
-    await writeFile(join(dataDir, "pb_migrations", "1_init.js"), "// mig");
-    await writeFile(join(dataDir, "pb_data", "data.db"), "sqlite");
-    await writeFile(join(dataDir, "uploads", "ok.txt"), "hello");
 
     const reservedPaths = [
       "pb_hooks/evil.txt",
       "PB_HOOKS/evil.txt",
       "pb_migrations/evil.txt",
       "pb_data/evil.txt",
+      "backend/pb_hooks/evil.pb.js",
+      "backend/pb_migrations/1.js",
+      "backend/pb_data/evil.db",
     ];
     const existingReservedSources = [
       "pb_hooks/secret.pb.js",
       "PB_HOOKS/secret.pb.js",
       "pb_migrations/1_init.js",
       "pb_data/data.db",
+      "backend/pb_hooks/nested.pb.js",
+      "backend/pb_data/data.db",
     ];
 
     for (const mode of ["readonly", "write", "admin"] as const) {
+      const dataDir = await mkdtemp(join(stateDir, `reserved-${mode}-`));
       const call = await connect({
         PB_TOKEN: jwt("admin"),
         PB_MCP_MODE: mode,
         PB_MCP_DATA_DIR: dataDir,
       });
+
+      await mkdir(join(dataDir, "pb_hooks"), { recursive: true });
+      await mkdir(join(dataDir, "pb_migrations"), { recursive: true });
+      await mkdir(join(dataDir, "pb_data"), { recursive: true });
+      await mkdir(join(dataDir, "backend", "pb_hooks"), { recursive: true });
+      await mkdir(join(dataDir, "backend", "pb_data"), { recursive: true });
+      await mkdir(join(dataDir, "uploads"), { recursive: true });
+      await writeFile(join(dataDir, "pb_hooks", "secret.pb.js"), "// hook");
+      await writeFile(join(dataDir, "pb_migrations", "1_init.js"), "// mig");
+      await writeFile(join(dataDir, "pb_data", "data.db"), "sqlite");
+      await writeFile(join(dataDir, "backend", "pb_hooks", "nested.pb.js"), "// nested");
+      await writeFile(join(dataDir, "backend", "pb_data", "data.db"), "sqlite");
+      await writeFile(join(dataDir, "uploads", "ok.txt"), "hello");
 
       for (const target of reservedPaths) {
         const dl = await call("pb_file_download", {

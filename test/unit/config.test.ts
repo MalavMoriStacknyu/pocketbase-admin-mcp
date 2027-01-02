@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -140,5 +140,33 @@ describe("disposable instances", () => {
     const config = loadConfig({ PB_MCP_DISPOSABLE: "true", PB_MCP_CONFIG: path });
     expect(config.instances.default?.disposable).toBe(true);
     expect(config.instances.other?.disposable).toBe(false);
+  });
+});
+
+describe("PB_MCP_DATA_DIR validation", () => {
+  it("rejects PB_MCP_DATA_DIR inside reserved dirs or containing PocketBase runtime/nested dirs", () => {
+    const base = mkdtempSync(join(tmpdir(), "pb-datadir-"));
+    tempDirectories.push(base);
+
+    expect(() => loadConfig({ PB_MCP_DATA_DIR: join(base, "pb_hooks") })).toThrow(/PB_MCP_DATA_DIR/);
+    expect(() => loadConfig({ PB_MCP_DATA_DIR: join(base, "pb_data", "sub") })).toThrow(/PB_MCP_DATA_DIR/);
+
+    const directDb = join(base, "direct-db");
+    mkdirSync(directDb);
+    writeFileSync(join(directDb, "data.db"), "sqlite");
+    expect(() => loadConfig({ PB_MCP_DATA_DIR: directDb })).toThrow(/PB_MCP_DATA_DIR/);
+
+    const withPbData = join(base, "with-pb-data");
+    mkdirSync(join(withPbData, "pb_data"), { recursive: true });
+    expect(() => loadConfig({ PB_MCP_DATA_DIR: withPbData })).toThrow(/PB_MCP_DATA_DIR/);
+
+    const nestedHooks = join(base, "nested-hooks");
+    mkdirSync(join(nestedHooks, "backend", "pb_hooks"), { recursive: true });
+    expect(() => loadConfig({ PB_MCP_DATA_DIR: nestedHooks })).toThrow(/PB_MCP_DATA_DIR/);
+
+    const validMcpDir = join(base, "mcp-data");
+    mkdirSync(join(validMcpDir, "pb_migrations"), { recursive: true });
+    mkdirSync(join(validMcpDir, "pb_hooks"), { recursive: true });
+    expect(loadConfig({ PB_MCP_DATA_DIR: validMcpDir }).dataDir).toBe(validMcpDir);
   });
 });
