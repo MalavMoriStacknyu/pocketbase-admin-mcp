@@ -23,6 +23,7 @@ import {
   destructiveAnnotations,
   errorMessage,
   instanceClient,
+  instanceDataRoot,
   readAnnotations,
   toolError,
   writeAnnotations,
@@ -30,20 +31,32 @@ import {
 
 const instanceInput = z.string().min(1).max(63).optional();
 
-function dataRoot(config: AppConfig): string {
-  if (!config.dataDir) throw new Error("PB_MCP_DATA_DIR is required for M6 dev tools.");
-  return config.dataDir;
+async function dataRoot(config: AppConfig, instanceName: string): Promise<string> {
+  return instanceDataRoot(
+    config,
+    instanceName,
+    "PB_MCP_DATA_DIR (or instance dataDir) is required for M6 dev tools.",
+  );
 }
 
-async function resolveInside(config: AppConfig, path: string, allowReserved = false): Promise<string> {
-  const root = await realpath(dataRoot(config));
+async function resolveInside(
+  config: AppConfig,
+  instanceName: string,
+  path: string,
+  allowReserved = false,
+): Promise<string> {
+  const root = await dataRoot(config, instanceName);
   return prepareWritePath(root, path, "Dev file paths must resolve inside PB_MCP_DATA_DIR.", {
     allowReserved,
   });
 }
 
-async function previewDevPath(config: AppConfig, relativePath: string): Promise<string> {
-  const root = await realpath(dataRoot(config));
+async function previewDevPath(
+  config: AppConfig,
+  instanceName: string,
+  relativePath: string,
+): Promise<string> {
+  const root = await dataRoot(config, instanceName);
   const resolved = resolve(root, relativePath);
   let existing = dirname(resolved);
   while (true) {
@@ -75,8 +88,9 @@ export interface LocalDevFile {
 export async function listLocalDevFiles(
   config: AppConfig,
   directory: "pb_migrations" | "pb_hooks",
+  instanceName = "default",
 ): Promise<LocalDevFile[]> {
-  const root = await realpath(dataRoot(config));
+  const root = await dataRoot(config, instanceName);
   const directoryPath = join(root, directory);
   let entries;
   try {
@@ -114,7 +128,7 @@ async function writeDevFile(
   overwrite: boolean,
   allowReserved = false,
 ) {
-  const resolved = await resolveInside(config, path, allowReserved);
+  const resolved = await resolveInside(config, instance, path, allowReserved);
   const exists = (await readIfExists(resolved)) !== undefined;
   if (exists && !overwrite) {
     throw new Error(`Refusing to overwrite existing file "${resolved}".`);
@@ -149,15 +163,17 @@ export function registerDevTools(
   server.registerTool(
     "pb_migrations_list",
     {
-      description: "List JS migration files inside PB_MCP_DATA_DIR/pb_migrations.",
-      inputSchema: z.object({}),
+      description: "List JS migration files inside the instance's PB_MCP_DATA_DIR/pb_migrations.",
+      inputSchema: z.object({ instance: instanceInput }),
       outputSchema: toolOutputSchema,
       annotations: readAnnotations,
     },
-    async () => {
+    async ({ instance }) => {
       try {
-        const files = await listLocalDevFiles(config, "pb_migrations");
+        const { name } = instanceClient(clients, instance);
+        const files = await listLocalDevFiles(config, "pb_migrations", name);
         return toolResult("Local PocketBase migration files", {
+          instance: name,
           directory: "pb_migrations",
           count: files.length,
           files,
@@ -171,15 +187,17 @@ export function registerDevTools(
   server.registerTool(
     "pb_hooks_list",
     {
-      description: "List JS hook files inside PB_MCP_DATA_DIR/pb_hooks.",
-      inputSchema: z.object({}),
+      description: "List JS hook files inside the instance's PB_MCP_DATA_DIR/pb_hooks.",
+      inputSchema: z.object({ instance: instanceInput }),
       outputSchema: toolOutputSchema,
       annotations: readAnnotations,
     },
-    async () => {
+    async ({ instance }) => {
       try {
-        const files = await listLocalDevFiles(config, "pb_hooks");
+        const { name } = instanceClient(clients, instance);
+        const files = await listLocalDevFiles(config, "pb_hooks", name);
         return toolResult("Local PocketBase hook files", {
+          instance: name,
           directory: "pb_hooks",
           count: files.length,
           files,
@@ -220,7 +238,7 @@ export function registerDevTools(
           ? generateGoTypes(schema, { packageName, style: goStyle })
           : generateTypeScriptTypes(schema);
         if (outputPath) {
-          const existing = await readIfExists(await resolveInside(config, outputPath));
+          const existing = await readIfExists(await resolveInside(config, name, outputPath));
           const result = await writeDevFile(
             config,
             name,
@@ -283,7 +301,7 @@ export function registerDevTools(
         });
 
         if (outputPath) {
-          const existing = await readIfExists(await resolveInside(config, outputPath));
+          const existing = await readIfExists(await resolveInside(config, name, outputPath));
           return await writeDevFile(
             config,
             name,
@@ -341,7 +359,7 @@ export function registerDevTools(
           `});`,
           "",
         ].join("\n");
-        const previewPath = await previewDevPath(config, `pb_migrations/<timestamp>_${name}.js`);
+        const previewPath = await previewDevPath(config, instanceName, `pb_migrations/<timestamp>_${name}.js`);
         const pending = await requireConfirmation({
           stateDir: config.stateDir,
           secret: config.confirmationSecret,
@@ -417,7 +435,7 @@ export function registerDevTools(
             "",
           ].join("\n");
         }
-        const previewPath = await previewDevPath(config, path);
+        const previewPath = await previewDevPath(config, instanceName, path);
         const exists = (await readIfExists(previewPath)) !== undefined;
         const pending = await requireConfirmation({
           stateDir: config.stateDir,

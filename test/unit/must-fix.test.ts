@@ -874,4 +874,41 @@ describe("audit regressions", () => {
     expect(badJsonImport.text).not.toContain("SECRET_KEY");
     expect(badJsonImport.text).not.toContain("do-not-echo");
   });
+
+  it("isolates code directories per instance when multiple instances share PB_MCP_DATA_DIR", async () => {
+    const { writeFile } = await import("node:fs/promises");
+    const dataDir = await mkdtemp(join(stateDir, "f11-shared-"));
+    const cfgPath = join(stateDir, "f11-instances.json");
+    await writeFile(cfgPath, JSON.stringify({
+      instances: {
+        scratch: { url, token: jwt("admin"), mode: "admin" },
+      },
+    }));
+    const call = await connect({
+      PB_TOKEN: jwt("admin"),
+      PB_MCP_MODE: "readonly",
+      PB_MCP_DATA_DIR: dataDir,
+      PB_MCP_CONFIG: cfgPath,
+    });
+
+    const migArgs = { instance: "scratch", name: "scratch_mig", up: "// ok" };
+    const preview = await call("pb_migration_create", migArgs);
+    expect(preview.error).toBe(false);
+    expect(preview.data.path).toContain(join("instances", "scratch", "pb_migrations"));
+
+    const created = await call("pb_migration_create", {
+      ...migArgs,
+      confirm_token: preview.data.confirm_token,
+    });
+    expect(created.error).toBe(false);
+    expect(created.data.path).toContain(join("instances", "scratch", "pb_migrations"));
+
+    const defaultMigs = await call("pb_migrations_list", { instance: "default" });
+    expect(defaultMigs.error).toBe(false);
+    expect(defaultMigs.data.count).toBe(0);
+
+    const scratchMigs = await call("pb_migrations_list", { instance: "scratch" });
+    expect(scratchMigs.error).toBe(false);
+    expect(scratchMigs.data.count).toBe(1);
+  });
 });

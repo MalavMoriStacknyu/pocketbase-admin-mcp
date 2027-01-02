@@ -13,6 +13,7 @@ import {
   destructiveAnnotations,
   errorMessage,
   instanceClient,
+  instanceDataRoot,
   readAnnotations,
   sourceFile,
   toolError,
@@ -33,10 +34,13 @@ function sensitiveSettingKeys(settings: Record<string, unknown>): string[] {
   });
 }
 
-async function dataRoot(config: AppConfig): Promise<string> {
-  if (!config.dataDir) throw new Error("PB_MCP_DATA_DIR is required for M5 backup file operations.");
-  await mkdir(config.dataDir, { recursive: true });
-  return realpath(config.dataDir);
+async function dataRoot(config: AppConfig, instanceName: string): Promise<string> {
+  return instanceDataRoot(
+    config,
+    instanceName,
+    "PB_MCP_DATA_DIR (or instance dataDir) is required for M5 backup file operations.",
+    true,
+  );
 }
 
 export function registerAdminTools(
@@ -559,7 +563,7 @@ export function registerAdminTools(
         if (key.includes("/") || key.includes("\\") || key.includes("\0")) {
           throw new Error("Backup key must be a single safe filename.");
         }
-        const root = await dataRoot(config);
+        const root = await dataRoot(config, name);
         const resolved = await prepareWritePath(root, destinationPath, "Destination must resolve inside PB_MCP_DATA_DIR.");
         const exists = existsSync(resolved);
         if (exists && !overwrite) {
@@ -608,7 +612,7 @@ export function registerAdminTools(
     async ({ instance, sourcePath, dry_run, confirm_token }) => {
       try {
         const { name, client } = instanceClient(clients, instance, "admin");
-        const source = await sourceFile(await dataRoot(config), sourcePath);
+        const source = await sourceFile(await dataRoot(config, name), sourcePath);
         const filename = source.resolved.split(/[\\/]/).at(-1) ?? "backup.zip";
         const backups = await client.read(() => client.pb.backups.getFullList());
         const preview = {

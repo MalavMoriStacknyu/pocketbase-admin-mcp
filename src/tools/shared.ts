@@ -1,5 +1,5 @@
-import { realpath, stat } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { mkdir, realpath, stat } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
@@ -97,6 +97,33 @@ export async function sourceFile(root: string, path: string) {
   const info = await stat(resolved);
   if (!info.isFile()) throw new Error("Source path is not a regular file.");
   return { resolved, size: info.size };
+}
+
+/**
+ * Resolves the data directory root for an instance, isolating multi-instance setups
+ * under `<PB_MCP_DATA_DIR>/instances/<name>` unless an explicit `instance.dataDir` is set.
+ */
+export async function instanceDataRoot(
+  config: AppConfig,
+  instanceName: string,
+  missingMessage: string,
+  createIfMissing = false,
+): Promise<string> {
+  const configured = config.instances[instanceName]?.dataDir;
+  if (configured) {
+    await mkdir(configured, { recursive: true });
+    return realpath(configured);
+  }
+  if (!config.dataDir) throw new Error(missingMessage);
+  if (Object.keys(config.instances).length > 1) {
+    const scoped = join(config.dataDir, "instances", instanceName);
+    await mkdir(scoped, { recursive: true });
+    return realpath(scoped);
+  }
+  if (createIfMissing) {
+    await mkdir(config.dataDir, { recursive: true });
+  }
+  return realpath(config.dataDir);
 }
 
 const SENSITIVE_AUTH_UPDATE_FIELDS = new Set([

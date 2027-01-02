@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import * as z from "zod/v4";
 import { assertSafeDataDir } from "./util/paths.js";
 
@@ -28,6 +28,7 @@ export interface PocketBaseInstance {
   token?: string;
   email?: string;
   password?: string;
+  dataDir?: string;
   allowTools?: string[];
   denyTools?: string[];
   disposable?: boolean;
@@ -83,6 +84,7 @@ const instanceFileSchema = z.object({
   url: urlSchema,
   ...authFields,
   mode: modeSchema.optional(),
+  dataDir: z.string().min(1).optional(),
   allowTools: toolPatternSchema,
   denyTools: toolPatternSchema,
   disposable: z.boolean().optional(),
@@ -218,8 +220,10 @@ export function loadConfig(
 
   const values = parsedEnv.data;
   let fileInstances: Record<string, z.output<typeof instanceFileSchema>> = {};
+  let configBaseDir = workingDirectory;
   if (values.PB_MCP_CONFIG) {
     const configPath = resolve(workingDirectory, values.PB_MCP_CONFIG);
+    configBaseDir = dirname(configPath);
     try {
       fileInstances = configFileSchema.parse(
         JSON.parse(readFileSync(configPath, "utf8")),
@@ -252,11 +256,37 @@ export function loadConfig(
       ...(values.PB_MCP_DISPOSABLE === "true" ? { disposable: true } : {}),
     },
   };
+  const dataDir = values.PB_MCP_DATA_DIR
+    ? resolve(workingDirectory, values.PB_MCP_DATA_DIR)
+    : undefined;
+  if (dataDir) {
+    assertSafeDataDir(dataDir);
+  }
+
   for (const [name, instance] of Object.entries(fileInstances)) {
+    const instanceDataDir = instance.dataDir
+      ? resolve(configBaseDir, instance.dataDir)
+      : undefined;
+    if (instanceDataDir) {
+      assertSafeDataDir(instanceDataDir);
+    }
     instances[name] = {
       ...instance,
+      ...(instanceDataDir ? { dataDir: instanceDataDir } : {}),
       mode: instance.mode ?? values.PB_MCP_MODE,
     };
+  }
+
+  const explicitDirs = new Set<string>();
+  if (dataDir) explicitDirs.add(dataDir);
+  for (const [name, instance] of Object.entries(instances)) {
+    if (!instance.dataDir) continue;
+    if (explicitDirs.has(instance.dataDir)) {
+      throw new Error(
+        `Instance "${name}" dataDir (${instance.dataDir}) must not duplicate another instance's dataDir or PB_MCP_DATA_DIR.`,
+      );
+    }
+    explicitDirs.add(instance.dataDir);
   }
 
   // A model can confirm its own deletes, so writing to a remote server is an explicit choice.
@@ -278,13 +308,6 @@ export function loadConfig(
       throw new Error(`Invalid PB_MCP_TOOLSETS: ${validationMessage(error)}`);
     }
     throw error;
-  }
-
-  const dataDir = values.PB_MCP_DATA_DIR
-    ? resolve(workingDirectory, values.PB_MCP_DATA_DIR)
-    : undefined;
-  if (dataDir) {
-    assertSafeDataDir(dataDir);
   }
 
   return {

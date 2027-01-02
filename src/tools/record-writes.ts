@@ -20,6 +20,7 @@ import {
   destructiveAnnotations,
   errorMessage,
   instanceClient,
+  instanceDataRoot,
   requiresAuthUpdateConfirmation,
   sourceFile,
   toolError,
@@ -231,9 +232,12 @@ export function serializeCsvRows(records: Record<string, unknown>[]): string {
   ].join("\r\n");
 }
 
-async function dataRoot(config: AppConfig): Promise<string> {
-  if (!config.dataDir) throw new Error("PB_MCP_DATA_DIR is required for record import/export.");
-  return realpath(config.dataDir);
+async function dataRoot(config: AppConfig, instanceName: string): Promise<string> {
+  return instanceDataRoot(
+    config,
+    instanceName,
+    "PB_MCP_DATA_DIR (or instance dataDir) is required for record import/export.",
+  );
 }
 
 export const recordFileMaxBytes = 10 * 1024 * 1024;
@@ -247,8 +251,12 @@ export function assertRecordFileSize(size: number, operation: "Import" | "Export
   }
 }
 
-async function readImportFile(config: AppConfig, path: string): Promise<{ resolved: string; source: string }> {
-  const { resolved, size } = await sourceFile(await dataRoot(config), path);
+async function readImportFile(
+  config: AppConfig,
+  instanceName: string,
+  path: string,
+): Promise<{ resolved: string; source: string }> {
+  const { resolved, size } = await sourceFile(await dataRoot(config, instanceName), path);
   const lower = resolved.toLowerCase();
   if (!lower.endsWith(".json") && !lower.endsWith(".csv")) {
     throw new Error("Import files must use a .json or .csv extension.");
@@ -327,7 +335,7 @@ export function registerRecordWriteTools(
           ? serializeCsvRows(safeRecords)
           : JSON.stringify(safeRecords, null, 2);
         assertRecordFileSize(Buffer.byteLength(source, "utf8"), "Export");
-        const root = await dataRoot(config);
+        const root = await dataRoot(config, name);
         const destination = await prepareWritePath(
           root,
           outputPath,
@@ -375,7 +383,7 @@ export function registerRecordWriteTools(
       try {
         const { name, client } = instanceClient(clients, instance);
         const resolved = await writableCollection(client, collection);
-        const file = await readImportFile(config, sourcePath);
+        const file = await readImportFile(config, name, sourcePath);
         const lowerResolved = file.resolved.toLowerCase();
         const inferredFormat = format ?? (lowerResolved.endsWith(".csv") ? "csv" : "json");
         if (

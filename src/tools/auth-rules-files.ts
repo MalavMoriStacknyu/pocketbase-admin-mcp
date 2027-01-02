@@ -16,6 +16,7 @@ import {
   destructiveAnnotations,
   errorMessage,
   instanceClient,
+  instanceDataRoot,
   readAnnotations,
   requiresAuthUpdateConfirmation,
   sourceFile,
@@ -38,19 +39,21 @@ async function authCollection(client: PocketBaseClient, collectionName: string) 
   return collection;
 }
 
-async function allowedRoot(config: AppConfig): Promise<string> {
-  if (!config.dataDir) {
-    throw new Error("PB_MCP_DATA_DIR is required for local file upload and download.");
-  }
-  return realpath(config.dataDir);
+async function allowedRoot(config: AppConfig, instanceName: string): Promise<string> {
+  return instanceDataRoot(
+    config,
+    instanceName,
+    "PB_MCP_DATA_DIR (or instance dataDir) is required for local file upload and download.",
+  );
 }
 
 async function writeAllowedFile(
   config: AppConfig,
+  instanceName: string,
   path: string,
   contents: AsyncIterable<Uint8Array> | Uint8Array,
 ): Promise<string> {
-  const root = await allowedRoot(config);
+  const root = await allowedRoot(config, instanceName);
   const resolved = await prepareWritePath(root, path, "Destination must resolve inside PB_MCP_DATA_DIR.");
   await writeContents(resolved, contents);
   return await realpath(resolved);
@@ -1053,7 +1056,7 @@ export function registerAuthRulesFileTools(
           const fileField = collectionData.fields.find((item) =>
             item.name === field && item.type === "file");
           if (!fileField) throw new Error(`File field "${field}" was not found.`);
-          const source = await sourceFile(await allowedRoot(config), sourcePath);
+          const source = await sourceFile(await allowedRoot(config, name), sourcePath);
           const basename = filename ??
             source.resolved.split(/[\\/]/).at(-1) ?? "upload";
           if (basename.includes("/") || basename.includes("\\") || basename.includes("\0")) {
@@ -1135,7 +1138,7 @@ export function registerAuthRulesFileTools(
           const url = client.pb.files.getURL(record, filename, token ? { token } : undefined);
           const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
           if (!response.ok) throw new Error(`PocketBase file download returned HTTP ${response.status}.`);
-          const output = await writeAllowedFile(config, destinationPath, response.body ?? new Uint8Array());
+          const output = await writeAllowedFile(config, name, destinationPath, response.body ?? new Uint8Array());
           return toolResult(`File downloaded (instance "${name}")`, { path: output, filename });
         } catch (error) {
           return toolError(errorMessage(error));

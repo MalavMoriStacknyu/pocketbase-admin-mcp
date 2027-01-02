@@ -169,4 +169,30 @@ describe("PB_MCP_DATA_DIR validation", () => {
     mkdirSync(join(validMcpDir, "pb_hooks"), { recursive: true });
     expect(loadConfig({ PB_MCP_DATA_DIR: validMcpDir }).dataDir).toBe(validMcpDir);
   });
+
+  it("supports distinct per-instance dataDir in PB_MCP_CONFIG and rejects duplicates", () => {
+    const base = mkdtempSync(join(tmpdir(), "pb-inst-datadir-"));
+    tempDirectories.push(base);
+    const defaultDir = join(base, "default-data");
+    const scratchDir = join(base, "scratch-data");
+    mkdirSync(defaultDir);
+    mkdirSync(scratchDir);
+    const cfgPath = join(base, "instances.json");
+    writeFileSync(cfgPath, JSON.stringify({
+      instances: {
+        scratch: { url: "http://127.0.0.1:8091", mode: "admin", dataDir: "./scratch-data" },
+      },
+    }));
+    const cfg = loadConfig({ PB_MCP_CONFIG: cfgPath, PB_MCP_DATA_DIR: defaultDir });
+    expect(cfg.dataDir).toBe(defaultDir);
+    expect(cfg.instances.scratch?.dataDir).toBe(scratchDir);
+
+    writeFileSync(cfgPath, JSON.stringify({
+      instances: {
+        scratch: { url: "http://127.0.0.1:8091", mode: "admin", dataDir: defaultDir },
+      },
+    }));
+    expect(() => loadConfig({ PB_MCP_CONFIG: cfgPath, PB_MCP_DATA_DIR: defaultDir }))
+      .toThrow(/must not duplicate/);
+  });
 });
