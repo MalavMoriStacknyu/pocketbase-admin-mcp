@@ -382,10 +382,10 @@ export function registerRecordWriteTools(
         const { name, client } = instanceClient(clients, instance);
         const resolved = await client.read(() =>
           client.pb.collections.getOne(collection));
-        await assertNoSensitiveFieldReferences(client, resolved.name, { filter, sort });
         const compiledFilter = filter
           ? client.pb.filter(filter, filterParams)
           : undefined;
+        await assertNoSensitiveFieldReferences(client, resolved.name, { filter: compiledFilter, sort });
         const records: Record<string, unknown>[] = [];
         const firstPage = await client.pb.collection(resolved.name).getList(1, 200, {
           ...(compiledFilter ? { filter: compiledFilter } : {}),
@@ -751,8 +751,8 @@ export function registerRecordWriteTools(
       try {
         const { name, client } = instanceClient(clients, instance);
         const resolved = await writableCollection(client, collection);
-        await assertNoSensitiveFieldReferences(client, resolved.name, { filter });
         const compiledFilter = client.pb.filter(filter, filterParams);
+        await assertNoSensitiveFieldReferences(client, resolved.name, { filter: compiledFilter });
         const recordIds = await matchingRecordIds(client, resolved.name, compiledFilter);
         if (recordIds.length === 0) {
           return toolResult("Bulk update matched no records", {
@@ -909,8 +909,8 @@ export function registerRecordWriteTools(
       try {
         const { name, client } = instanceClient(clients, instance);
         const resolved = await writableCollection(client, collection);
-        await assertNoSensitiveFieldReferences(client, resolved.name, { filter });
         const compiledFilter = client.pb.filter(filter, filterParams);
+        await assertNoSensitiveFieldReferences(client, resolved.name, { filter: compiledFilter });
         const recordIds = await matchingRecordIds(client, resolved.name, compiledFilter);
         if (recordIds.length === 0) {
           return toolResult("Bulk delete matched no records", {

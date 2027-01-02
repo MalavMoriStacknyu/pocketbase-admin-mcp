@@ -400,6 +400,28 @@ describe("PocketBase MCP stdio integration", () => {
       data: { collection: "mcp_test_posts", count: 1 },
     });
 
+    const commentBypass = await client.callTool({
+      name: "pb_records_count",
+      arguments: { collection: "mcp_test_posts", filter: "id != '' // '\n && secretToken != ''" },
+    });
+    expect(commentBypass.isError).toBe(true);
+
+    const paramBypass = await client.callTool({
+      name: "pb_records_count",
+      arguments: {
+        collection: "mcp_test_posts",
+        filter: "id = '{:x}'",
+        filterParams: { x: "' || secretToken > '' || id = '" },
+      },
+    });
+    expect(paramBypass.isError).toBe(true);
+
+    const superuserFilter = await client.callTool({
+      name: "pb_records_count",
+      arguments: { collection: "_superusers", filter: "id != ''" },
+    });
+    expect(superuserFilter.isError).toBe(true);
+
     const collection = await client.callTool({
       name: "pb_collection_get",
       arguments: { collection: "mcp_test_posts" },

@@ -327,7 +327,11 @@ export function createServer(config: AppConfig, clients = createClients(config))
               skipTotal,
             });
           },
-          (client) => assertNoSensitiveFieldReferences(client, collection, { filter, sort }),
+          (client) =>
+            assertNoSensitiveFieldReferences(client, collection, {
+              filter: compileFilter(client, filter, filterParams),
+              sort,
+            }),
         ),
     );
 
@@ -377,7 +381,10 @@ export function createServer(config: AppConfig, clients = createClients(config))
                 ...(fields === undefined ? {} : { fields }),
               },
             ),
-          (client) => assertNoSensitiveFieldReferences(client, collection, { filter }),
+          (client) =>
+            assertNoSensitiveFieldReferences(client, collection, {
+              filter: compileFilter(client, filter, filterParams),
+            }),
         ),
     );
 
@@ -410,7 +417,10 @@ export function createServer(config: AppConfig, clients = createClients(config))
             });
             return { collection, count: result.totalItems };
           },
-          (client) => assertNoSensitiveFieldReferences(client, collection, { filter }),
+          (client) =>
+            assertNoSensitiveFieldReferences(client, collection, {
+              filter: compileFilter(client, filter, filterParams),
+            }),
         ),
     );
   }

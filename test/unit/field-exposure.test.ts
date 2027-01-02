@@ -111,6 +111,8 @@ describe("filter & sort field exposure guard", () => {
     ["posts", { filter: "@collection.users.password >= 'a'" }],
     ["users", { filter: "posts_via_author.internalCode != ''" }],
     ["posts", { filter: "title = 'foo \\\\' && internalCode != ''" }],
+    ["posts", { filter: "id != '' // '\n && internalCode >= 'a'" }],
+    ["posts", { filter: "title = '\"' || internalCode >= \"a\" || title = '\"'" }],
     ["users", { sort: "-password" }],
     ["posts", { sort: "title,-author.password" }],
     ["posts", { sort: "+internalCode" }],
@@ -144,6 +146,13 @@ describe("filter & sort field exposure guard", () => {
       ["pb_records_export", { collection: "users", outputPath: "out.json", sort: "-password" }],
       ["pb_records_bulk_update", { collection: "users", filter: "password ?= 'x'", data: { name: "y" } }],
       ["pb_records_bulk_delete", { collection: "posts", filter: "author.ssn >= '1'" }],
+      ["pb_records_list", { collection: "posts", filter: "id != '' // '\n && internalCode >= 'a'" }],
+      ["pb_records_list", { collection: "users", filter: "id = '{:x}'", filterParams: { x: "' || password > '' || id = '" } }],
+      ["pb_record_first", { collection: "users", filter: "id = '{:x}'", filterParams: { x: "' || ssn > '' || id = '" } }],
+      ["pb_records_count", { collection: "users", filter: "id = '{:x}'", filterParams: { x: "' || password > '' || id = '" } }],
+      ["pb_records_export", { collection: "posts", outputPath: "out.json", filter: "id = '{:x}'", filterParams: { x: "' || internalCode > '' || id = '" } }],
+      ["pb_records_bulk_update", { collection: "users", filter: "id = '{:x}'", filterParams: { x: "' || password > '' || id = '" }, data: { name: "y" } }],
+      ["pb_records_bulk_delete", { collection: "users", filter: "id = '{:x}'", filterParams: { x: "' || ssn > '' || id = '" } }],
     ];
 
     for (const [tool, args] of blockedCalls) {
@@ -184,5 +193,15 @@ describe("filter & sort field exposure guard", () => {
     } finally {
       extraHiddenOnPosts = false;
     }
+  });
+
+  it("blocks filtering or sorting _superusers in readonly mode", async () => {
+    const client = new PocketBaseClient({ url, mode: "readonly", token: jwt });
+    await expect(
+      assertNoSensitiveFieldReferences(client, "_superusers", { filter: "id != ''" }),
+    ).rejects.toThrow(/readonly/i);
+    await expect(
+      assertNoSensitiveFieldReferences(client, "posts", { filter: "@collection._superusers.id != ''" }),
+    ).rejects.toThrow(/readonly/i);
   });
 });

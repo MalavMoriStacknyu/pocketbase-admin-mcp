@@ -11,6 +11,15 @@ function stripFilterLiteralsAndPlaceholders(filter: string): string {
   let i = 0;
   while (i < filter.length) {
     const ch = filter[i]!;
+    // PocketBase treats // outside strings and placeholders as a line comment up to \n.
+    if (ch === "/" && filter[i + 1] === "/") {
+      out += " ";
+      i += 2;
+      while (i < filter.length && filter[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
     if (ch === "'" || ch === '"') {
       out += " ";
       i += 1;
@@ -74,6 +83,7 @@ function inspectPath(
   byKey: Map<string, CollectionModel>,
   startCollection: CollectionModel | undefined,
   rawPath: string,
+  readonlyMode = false,
 ): void {
   const cleaned = stripModifiers(rawPath);
   if (!cleaned) return;
@@ -88,6 +98,9 @@ function inspectPath(
   if (parts[0]?.startsWith("@")) {
     if (parts[0] === "@collection" && parts.length >= 3) {
       current = byKey.get(parts[1]!);
+      if (readonlyMode && (parts[1] === "_superusers" || current?.name === "_superusers")) {
+        throw new Error('Filtering or sorting "_superusers" is not permitted in readonly mode.');
+      }
       index = 2;
     } else {
       for (const rawSegment of parts.slice(1)) {
@@ -157,8 +170,12 @@ export async function assertNoSensitiveFieldReferences(
     byKey = await client.getCollectionMap();
   }
   const startCollection = byKey.get(collectionName);
+  const readonlyMode = client.config.mode === "readonly";
+  if (readonlyMode && (collectionName === "_superusers" || startCollection?.name === "_superusers")) {
+    throw new Error('Filtering or sorting "_superusers" is not permitted in readonly mode.');
+  }
 
   for (const path of paths) {
-    inspectPath(byKey, startCollection, path);
+    inspectPath(byKey, startCollection, path, readonlyMode);
   }
 }
