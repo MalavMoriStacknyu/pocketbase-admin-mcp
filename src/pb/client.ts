@@ -1,5 +1,6 @@
 import PocketBase, {
   isTokenExpired,
+  type CollectionModel,
   type HealthCheckResponse,
 } from "pocketbase";
 import type { PocketBaseInstance } from "../config.js";
@@ -10,6 +11,10 @@ import {
 
 export class PocketBaseClient {
   readonly pb: PocketBase;
+  private collectionsCache?: {
+    expiresAt: number;
+    promise: Promise<Map<string, CollectionModel>>;
+  };
 
   constructor(
     readonly config: PocketBaseInstance,
@@ -42,7 +47,40 @@ export class PocketBaseClient {
   }
 
   async write<T>(operation: () => Promise<T>): Promise<T> {
-    return this.request(operation, true);
+    this.invalidateCollectionsCache();
+    try {
+      return await this.request(operation, true);
+    } finally {
+      this.invalidateCollectionsCache();
+    }
+  }
+
+  async getCollectionMap(): Promise<Map<string, CollectionModel>> {
+    const now = Date.now();
+    if (this.collectionsCache && this.collectionsCache.expiresAt > now) {
+      return this.collectionsCache.promise;
+    }
+    const promise = this.read(() => this.pb.collections.getFullList())
+      .then((list) => {
+        const byKey = new Map<string, CollectionModel>();
+        for (const col of list) {
+          if (col.id) byKey.set(col.id, col);
+          if (col.name) byKey.set(col.name, col);
+        }
+        return byKey;
+      })
+      .catch((error) => {
+        if (this.collectionsCache?.promise === promise) {
+          this.collectionsCache = undefined;
+        }
+        throw error;
+      });
+    this.collectionsCache = { expiresAt: now + 30_000, promise };
+    return promise;
+  }
+
+  invalidateCollectionsCache(): void {
+    this.collectionsCache = undefined;
   }
 
   private get authMethod(): "none" | "password" | "token" {

@@ -11,7 +11,7 @@ export const toolOutputSchema = z.object({
   untrustedDataNotice: z.string(),
 });
 
-function isSecretKey(key: string): boolean {
+export function isSecretKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (normalized === "confirmtoken") return false;
   if (normalized === "otpid") return true;

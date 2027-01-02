@@ -6,6 +6,7 @@ import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
+import { assertNoSensitiveFieldReferences } from "../safety/field-exposure.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { redactSecrets, toolOutputSchema, toolResult } from "../util/output.js";
 import { prepareWritePath, writeContents } from "../util/paths.js";
@@ -377,6 +378,7 @@ export function registerRecordWriteTools(
         const { name, client } = instanceClient(clients, instance);
         const resolved = await client.read(() =>
           client.pb.collections.getOne(collection));
+        await assertNoSensitiveFieldReferences(client, resolved.name, { filter, sort });
         const compiledFilter = filter
           ? client.pb.filter(filter, filterParams)
           : undefined;
@@ -709,6 +711,7 @@ export function registerRecordWriteTools(
       try {
         const { name, client } = instanceClient(clients, instance);
         const resolved = await writableCollection(client, collection);
+        await assertNoSensitiveFieldReferences(client, resolved.name, { filter });
         const compiledFilter = client.pb.filter(filter, filterParams);
         const recordIds = await matchingRecordIds(client, resolved.name, compiledFilter);
         if (recordIds.length === 0) {
@@ -866,6 +869,7 @@ export function registerRecordWriteTools(
       try {
         const { name, client } = instanceClient(clients, instance);
         const resolved = await writableCollection(client, collection);
+        await assertNoSensitiveFieldReferences(client, resolved.name, { filter });
         const compiledFilter = client.pb.filter(filter, filterParams);
         const recordIds = await matchingRecordIds(client, resolved.name, compiledFilter);
         if (recordIds.length === 0) {

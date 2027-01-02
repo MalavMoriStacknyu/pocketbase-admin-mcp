@@ -11,6 +11,7 @@ import { registerAdminTools } from "./tools/admin-m5.js";
 import { registerDevTools } from "./tools/dev-m6.js";
 import { registerM6Extras } from "./m6.js";
 import { isToolAllowed, isToolAllowedForAnyInstance, targetedInstances } from "./safety/tool-policy.js";
+import { assertNoSensitiveFieldReferences } from "./safety/field-exposure.js";
 import { toolOutputSchema, toolResult } from "./util/output.js";
 import { instanceClient, readAnnotations, toolError } from "./tools/shared.js";
 
@@ -51,9 +52,11 @@ async function readTool(
   instance: string | undefined,
   summary: string,
   operation: (client: PocketBaseClient) => Promise<unknown>,
+  before?: (client: PocketBaseClient) => Promise<void>,
 ) {
   try {
     const { name, client } = instanceClient(clients, instance);
+    if (before) await before(client);
     const data = await client.read(() => operation(client));
     return toolResult(`${summary} (instance "${name}")`, data);
   } catch (error) {
@@ -298,16 +301,22 @@ export function createServer(config: AppConfig, clients = createClients(config))
         annotations: readAnnotations,
       },
       async ({ instance, collection, filter, filterParams, sort, expand, fields, page, perPage, skipTotal }) =>
-        readTool(clients, instance, `Records from ${JSON.stringify(collection)} (page ${page})`, async (client) => {
-          const compiledFilter = compileFilter(client, filter, filterParams);
-          return client.pb.collection(collection).getList(page, perPage, {
-            ...(compiledFilter === undefined ? {} : { filter: compiledFilter }),
-            ...(sort === undefined ? {} : { sort }),
-            ...(expand === undefined ? {} : { expand }),
-            ...(fields === undefined ? {} : { fields }),
-            skipTotal,
-          });
-        }),
+        readTool(
+          clients,
+          instance,
+          `Records from ${JSON.stringify(collection)} (page ${page})`,
+          async (client) => {
+            const compiledFilter = compileFilter(client, filter, filterParams);
+            return client.pb.collection(collection).getList(page, perPage, {
+              ...(compiledFilter === undefined ? {} : { filter: compiledFilter }),
+              ...(sort === undefined ? {} : { sort }),
+              ...(expand === undefined ? {} : { expand }),
+              ...(fields === undefined ? {} : { fields }),
+              skipTotal,
+            });
+          },
+          (client) => assertNoSensitiveFieldReferences(client, collection, { filter, sort }),
+        ),
     );
 
     server.registerTool(
@@ -344,14 +353,20 @@ export function createServer(config: AppConfig, clients = createClients(config))
         annotations: readAnnotations,
       },
       async ({ instance, collection, filter, filterParams, expand, fields }) =>
-        readTool(clients, instance, `First matching record from ${JSON.stringify(collection)}`, (client) =>
-          client.pb.collection(collection).getFirstListItem(
-            client.pb.filter(filter, filterParams),
-            {
-              ...(expand === undefined ? {} : { expand }),
-              ...(fields === undefined ? {} : { fields }),
-            },
-          )),
+        readTool(
+          clients,
+          instance,
+          `First matching record from ${JSON.stringify(collection)}`,
+          (client) =>
+            client.pb.collection(collection).getFirstListItem(
+              client.pb.filter(filter, filterParams),
+              {
+                ...(expand === undefined ? {} : { expand }),
+                ...(fields === undefined ? {} : { fields }),
+              },
+            ),
+          (client) => assertNoSensitiveFieldReferences(client, collection, { filter }),
+        ),
     );
 
     server.registerTool(
@@ -370,15 +385,21 @@ export function createServer(config: AppConfig, clients = createClients(config))
         annotations: readAnnotations,
       },
       async ({ instance, collection, filter, filterParams }) =>
-        readTool(clients, instance, `Record count for ${JSON.stringify(collection)}`, async (client) => {
-          const compiledFilter = compileFilter(client, filter, filterParams);
-          const result = await client.pb.collection(collection).getList(1, 1, {
-            ...(compiledFilter === undefined ? {} : { filter: compiledFilter }),
-            fields: "id",
-            skipTotal: false,
-          });
-          return { collection, count: result.totalItems };
-        }),
+        readTool(
+          clients,
+          instance,
+          `Record count for ${JSON.stringify(collection)}`,
+          async (client) => {
+            const compiledFilter = compileFilter(client, filter, filterParams);
+            const result = await client.pb.collection(collection).getList(1, 1, {
+              ...(compiledFilter === undefined ? {} : { filter: compiledFilter }),
+              fields: "id",
+              skipTotal: false,
+            });
+            return { collection, count: result.totalItems };
+          },
+          (client) => assertNoSensitiveFieldReferences(client, collection, { filter }),
+        ),
     );
   }
 
