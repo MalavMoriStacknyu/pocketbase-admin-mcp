@@ -8,7 +8,7 @@ export async function appendAudit(
     instance: string;
     tool: string;
     arguments: unknown;
-    outcome: "success" | "failure";
+    outcome: "success" | "failure" | "denied";
   },
 ): Promise<void> {
   const path = join(stateDir, "audit.jsonl");

@@ -2,6 +2,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { AppConfig } from "./config.js";
 import { PocketBaseClient } from "./pb/client.js";
+import { appendAudit } from "./safety/audit.js";
 import { isToolAllowed } from "./safety/tool-policy.js";
 import { redactSecrets } from "./util/output.js";
 
@@ -32,10 +33,20 @@ export function registerM6Extras(
   );
 
   // A resource is readable only where the matching tool would be.
-  function resourceClient(instance: string, tool: string) {
+  async function resourceClient(instance: string, tool: string, resourceUri?: string) {
     const client = clients.get(instance);
     if (!client) throw new Error(`Unknown PocketBase instance "${instance}".`);
     if (!isToolAllowed(config, instance, tool)) {
+      try {
+        await appendAudit(config.stateDir, {
+          instance,
+          tool,
+          arguments: resourceUri ? { resourceUri } : {},
+          outcome: "denied",
+        });
+      } catch {
+        // Do not weaken policy denial if audit logging fails.
+      }
       throw new Error(`Blocked for instance "${instance}" by MCP tool policy (${tool}).`);
     }
     return client;
@@ -51,7 +62,7 @@ export function registerM6Extras(
     },
     async (uri, variables) => {
       const name = String(variables.instance ?? "default");
-      const client = resourceClient(name, "pb_collections_list");
+      const client = await resourceClient(name, "pb_collections_list", uri.href);
       const collections = await client.read(() =>
         client.pb.collections.getFullList({ sort: "name" }));
       return {
@@ -75,7 +86,7 @@ export function registerM6Extras(
     async (uri, variables) => {
       const instance = String(variables.instance ?? "default");
       const collectionName = String(variables.name);
-      const client = resourceClient(instance, "pb_collection_get");
+      const client = await resourceClient(instance, "pb_collection_get", uri.href);
       const collection = await client.read(() =>
         client.pb.collections.getOne(collectionName));
       return {
@@ -98,7 +109,7 @@ export function registerM6Extras(
     },
     async (uri, variables) => {
       const instance = String(variables.instance ?? "default");
-      const client = resourceClient(instance, "pb_rules_get");
+      const client = await resourceClient(instance, "pb_rules_get", uri.href);
       const collections = await client.read(() =>
         client.pb.collections.getFullList({ sort: "name" }));
       const rules = collections.map((collection) => ({

@@ -4,6 +4,7 @@ import * as z from "zod/v4";
 import type { AppConfig } from "./config.js";
 import { PocketBaseClient } from "./pb/client.js";
 import { pocketBaseErrorMessage } from "./pb/errors.js";
+import { appendAudit } from "./safety/audit.js";
 import { registerRecordWriteTools } from "./tools/record-writes.js";
 import { registerSchemaWriteTools } from "./tools/schema-writes.js";
 import { registerAuthRulesFileTools } from "./tools/auth-rules-files.js";
@@ -96,6 +97,16 @@ export function createServer(config: AppConfig, clients = createClients(config))
       const instanceName = targetedInstances(name, args)
         .find((instance) => !isToolAllowed(config, instance, name));
       if (instanceName !== undefined) {
+        try {
+          await appendAudit(config.stateDir, {
+            instance: instanceName,
+            tool: name,
+            arguments: args,
+            outcome: "denied",
+          });
+        } catch {
+          // Do not weaken policy denial if audit logging fails.
+        }
         return {
           content: [{
             type: "text" as const,

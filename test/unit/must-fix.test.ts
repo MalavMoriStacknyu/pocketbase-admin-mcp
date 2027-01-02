@@ -93,7 +93,10 @@ async function connect(
     const data = (result.structuredContent as { data?: any } | undefined)?.data;
     return { error: result.isError === true, data, text: JSON.stringify(result.content) };
   };
-  return Object.assign(call, { listTools: () => client.listTools() });
+  return Object.assign(call, {
+    listTools: () => client.listTools(),
+    readResource: (uri: string) => client.readResource({ uri }),
+  });
 }
 
 describe("audit regressions", () => {
@@ -638,5 +641,48 @@ describe("audit regressions", () => {
     } finally {
       mockCollections = [];
     }
+  });
+
+  it("logs outcome: 'denied' to audit.jsonl when tool or resource policy blocks a call", async () => {
+    const { readFile, writeFile } = await import("node:fs/promises");
+    const policyDir = await mkdtemp(join(stateDir, "denied-audit-"));
+    const instancesConfig = join(policyDir, "instances.json");
+    await writeFile(instancesConfig, JSON.stringify({
+      instances: {
+        restricted: {
+          url,
+          token: jwt("admin"),
+          mode: "admin",
+          denyTools: ["pb_records_list", "pb_collections_list"],
+        },
+      },
+    }));
+
+    const call = await connect({
+      PB_TOKEN: jwt("admin"),
+      PB_MCP_STATE_DIR: policyDir,
+      PB_MCP_CONFIG: instancesConfig,
+    });
+    const deniedTool = await call("pb_records_list", { instance: "restricted", collection: "posts" });
+    expect(deniedTool.error).toBe(true);
+    expect(deniedTool.text).toContain("blocked");
+
+    await expect(call.readResource("pocketbase://restricted/schema")).rejects.toThrow("Blocked");
+
+    const entries = (await readFile(join(policyDir, "audit.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { instance: string; tool: string; outcome: string });
+
+    expect(entries).toContainEqual(expect.objectContaining({
+      instance: "restricted",
+      tool: "pb_records_list",
+      outcome: "denied",
+    }));
+    expect(entries).toContainEqual(expect.objectContaining({
+      instance: "restricted",
+      tool: "pb_collections_list",
+      outcome: "denied",
+    }));
   });
 });

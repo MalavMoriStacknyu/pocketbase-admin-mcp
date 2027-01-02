@@ -19,5 +19,16 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - name: Verify pinned dependencies match package-lock.json
+        run: >-
+          node -e "const pkg = require('./package.json'), lock = require('./package-lock.json');
+          for (const [name, spec] of Object.entries(pkg.dependencies)) {
+            if (!/^\d+\.\d+\.\d+$/.test(spec)) throw new Error('Unpinned dependency: ' + name + '@' + spec);
+            const rootSpec = lock.packages['']?.dependencies?.[name];
+            const locked = lock.packages['node_modules/' + name]?.version;
+            if (rootSpec !== spec || locked !== spec) {
+              throw new Error('Lockfile mismatch for ' + name + ': root=' + rootSpec + ' locked=' + locked + ' pkg=' + spec);
+            }
+          }"
       - run: npm test
       - run: npm audit
