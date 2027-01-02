@@ -185,6 +185,20 @@ describe("generateGoTypes", () => {
     expect(() => generateGoTypes([], { packageName: "func" })).toThrow("Invalid Go package name");
     expect(() => generateGoTypes([], { packageName: "BadPkg" })).toThrow("Invalid Go package name");
   });
+
+  it("safely escapes backticks, quotes, and newlines in Go struct tags", () => {
+    const goSource = generateGoTypes(
+      [{
+        name: "weird",
+        type: "base",
+        fields: [{ name: 'bad`; panic("x")\nfield', type: "text", required: true }],
+      }],
+      { style: "struct" },
+    );
+    expect(goSource).not.toContain('`json:"bad');
+    expect(goSource).toContain('`json:"id"`');
+    expect(goSource).toContain('"json:\\"bad`; panic(\\\\\\"x\\\\\\")\\\\nfield\\""');
+  });
 });
 
 describe("pb_types_generate MCP tool", () => {

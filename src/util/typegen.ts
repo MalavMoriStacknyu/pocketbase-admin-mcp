@@ -262,6 +262,13 @@ function goFieldSpec(field: SchemaField): GoFieldSpec {
   }
 }
 
+function goStructTag(tag: string): string {
+  if (!/[`"\r\n\\]/.test(tag)) {
+    return `\`json:"${tag}"\``;
+  }
+  return JSON.stringify(`json:${JSON.stringify(tag)}`);
+}
+
 /**
  * Generates modern PocketBase Go (`v0.23+` / `v0.43+`) constants, `core.BaseRecordProxy`
  * wrappers, and/or JSON DTO structs from live PocketBase collections.
@@ -390,7 +397,7 @@ export function generateGoTypes(
           field.hidden === true || field.type === "password"
             ? "-"
             : `${rawName}${field.required === true ? "" : ",omitempty"}`;
-        bodyLines.push(`\t${structField} ${spec.goType} \`json:"${tag}"\``);
+        bodyLines.push(`\t${structField} ${spec.goType} ${goStructTag(tag)}`);
       }
       bodyLines.push("}");
       bodyLines.push("");
