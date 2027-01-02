@@ -405,8 +405,8 @@ export function generateGoTypes(
   ];
 
   const imports: string[] = [];
-  if (usesCore) imports.push('"github.com/pocketbase/pocketbase/core"');
-  if (usesTypes) imports.push('"github.com/pocketbase/pocketbase/tools/types"');
+  if (usesCore) imports.push('"ganigeorgiev.com/pocketbase/pocketbase/core"');
+  if (usesTypes) imports.push('"ganigeorgiev.com/pocketbase/pocketbase/tools/types"');
   if (imports.length === 1) {
     headerLines.push(`import ${imports[0]}`, "");
   } else if (imports.length > 1) {

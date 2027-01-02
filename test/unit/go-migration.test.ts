@@ -50,6 +50,8 @@ const viewStats: SchemaCollection = {
 describe("generateGoMigration", () => {
   it("generates single-collection migrations for base, auth, and view collections with backtick escaping", () => {
     const baseGo = generateGoMigration([basePost], { singleCollection: true });
+    expect(baseGo).toContain('"ganigeorgiev.com/pocketbase/pocketbase/core"');
+    expect(baseGo).toContain('m "ganigeorgiev.com/pocketbase/pocketbase/migrations"');
     expect(baseGo).toContain("package migrations");
     expect(baseGo).toContain("core.NewBaseCollection(\"posts\")");
     expect(baseGo).toContain("collection.UnmarshalJSON(jsonData)");
@@ -72,8 +74,8 @@ describe("generateGoMigration", () => {
       packageName: "appmigrations",
     });
     expect(multiGo).toContain("package appmigrations");
-    expect(multiGo).toContain('"encoding/json"');
-    expect(multiGo).toContain("app.ImportCollections(collections, false)");
+    expect(multiGo).not.toContain('"encoding/json"');
+    expect(multiGo).toContain("app.ImportCollectionsByMarshaledJSON(jsonData, false)");
 
     const emptyGo = generateGoMigration([]);
     expect(emptyGo).toContain("return nil");
@@ -148,7 +150,7 @@ describe("pb_go_migration_generate MCP tool", () => {
     const allData = (inlineAll.structuredContent as { data: { collectionCount: number; source: string } }).data;
     expect(allData.collectionCount).toBe(3);
     expect(allData.source).not.toContain("_superusers");
-    expect(allData.source).toContain("ImportCollections");
+    expect(allData.source).toContain("ImportCollectionsByMarshaledJSON");
 
     const inlineSingle = await client.callTool({
       name: "pb_go_migration_generate",
