@@ -17,6 +17,7 @@ let pocketBase: Server;
 let url: string;
 let stateDir: string;
 let failEmailChange = false;
+let mockCollections: Array<Record<string, unknown>> = [];
 const seen: string[] = [];
 
 beforeAll(async () => {
@@ -39,6 +40,13 @@ beforeAll(async () => {
       : path === "/api/files/token" ? { token: "superuser-file-token" }
       : path === "/api/settings" ? { batch: { enabled: true, maxRequests: 50 } }
       : path === "/api/batch" ? []
+      : path === "/api/collections" ? {
+          page: 1,
+          perPage: 500,
+          totalItems: mockCollections.length,
+          totalPages: 1,
+          items: mockCollections,
+        }
       : path.endsWith("/meta/scaffolds") ? { base: { listRule: null, fields: [] } }
       : path.includes("/records") ? { id: "r1", collectionId: name, collectionName: name, items: [], totalItems: 0 }
       : name === "files_col" ? {
@@ -543,5 +551,92 @@ describe("audit regressions", () => {
       tool: "pb_user_request_email_change",
       outcome: "failure",
     }));
+  });
+
+  it("flags tautological/unauthenticated rules in confirmation and pb_rules_audit, while allowing @request.auth", async () => {
+    const call = await connect();
+
+    // Tautology "id != ''" triggers confirmation on pb_rules_set with beforeRules/afterRules.
+    const dryRun = await call("pb_rules_set", {
+      collection: "posts",
+      rules: { listRule: "id != ''" },
+      dry_run: true,
+    });
+    expect(dryRun.error).toBe(false);
+    expect(dryRun.data.beforeRules).toMatchObject({ listRule: null });
+    expect(dryRun.data.afterRules).toMatchObject({ listRule: "id != ''" });
+    expect(dryRun.data.publicExposureChanged).toBe(true);
+
+    const preview = await call("pb_rules_set", {
+      collection: "posts",
+      rules: { listRule: "id != ''" },
+    });
+    expect(preview.error).toBe(false);
+    expect(preview.data.action).toBe("preview");
+    expect(preview.data.beforeRules).toMatchObject({ listRule: null });
+    expect(preview.data.afterRules).toMatchObject({ listRule: "id != ''" });
+    expect(preview.data.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.startsWith("PATCH "))).toBe(false);
+
+    // "@request.auth.id != ''" does NOT trigger confirmation across rules/schema tools.
+    const authOnlyRules = await call("pb_rules_set", {
+      collection: "posts",
+      rules: { listRule: "@request.auth.id != ''" },
+    });
+    expect(authOnlyRules.error).toBe(false);
+    expect(authOnlyRules.data?.confirm_token).toBeUndefined();
+    expect(seen.some((line) => line.startsWith("PATCH "))).toBe(true);
+
+    const authOnlyCreate = await call("pb_collection_create", {
+      name: "guarded",
+      data: { listRule: "@request.auth.id != ''" },
+    });
+    expect(authOnlyCreate.error).toBe(false);
+    expect(authOnlyCreate.data?.confirm_token).toBeUndefined();
+
+    const tautologyCreate = await call("pb_collection_create", {
+      name: "leaky",
+      data: { listRule: "id != ''" },
+    });
+    expect(tautologyCreate.data.confirm_token).toBeTypeOf("string");
+
+    // pb_rules_audit detects "id != ''" and unauthenticated rules via the shared detector.
+    mockCollections = [
+      {
+        id: "c1",
+        name: "leaky_posts",
+        type: "base",
+        listRule: "id != ''",
+        viewRule: "status = 'published'",
+        createRule: "1 = 1",
+        updateRule: "@request.auth.id != ''",
+        deleteRule: null,
+      },
+      {
+        id: "c2",
+        name: "locked_posts",
+        type: "base",
+        listRule: "@request.auth.id != ''",
+        viewRule: "@request.auth.id != ''",
+        createRule: "@request.auth.id != ''",
+        updateRule: null,
+        deleteRule: null,
+      },
+    ];
+    try {
+      const audit = await call("pb_rules_audit", {});
+      expect(audit.error).toBe(false);
+      expect(audit.data).toEqual([
+        {
+          collection: "leaky_posts",
+          publicWriteRules: ["createRule"],
+          publicListRule: true,
+          publicViewRule: true,
+          authCollection: false,
+        },
+      ]);
+    } finally {
+      mockCollections = [];
+    }
   });
 });

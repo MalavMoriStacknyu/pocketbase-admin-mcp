@@ -9,7 +9,7 @@ import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation, requireConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { prepareWritePath, writeContents } from "../util/paths.js";
-import { publicRuleFields } from "../util/rules.js";
+import { isPublicOrUnauthenticatedRule, pickRules, publicRuleFields } from "../util/rules.js";
 import {
   auditedWrite,
   destructiveAnnotations,
@@ -56,7 +56,7 @@ async function writeAllowedFile(
 
 function broadWriteRule(collection: Record<string, unknown>): string[] {
   return ["createRule", "updateRule", "deleteRule"]
-    .filter((key) => collection[key] === "")
+    .filter((key) => isPublicOrUnauthenticatedRule(collection[key]))
     .map((key) => key);
 }
 
@@ -829,14 +829,20 @@ export function registerAuthRulesFileTools(
             client.pb.collections.getOne(collection));
           const body = { ...existing, ...rules };
           // SAFETY: SDK models are plain JSON objects.
-          const previousPublic = publicRuleFields(existing as unknown as Record<string, unknown>);
+          const existingRecord = existing as unknown as Record<string, unknown>;
+          const beforeRules = pickRules(existingRecord);
+          const afterRules = pickRules(body);
+          const previousPublic = publicRuleFields(existingRecord);
           const requestedPublic = publicRuleFields(body);
           const publicExposureChanged =
-            previousPublic.join(",") !== requestedPublic.join(",");
+            previousPublic.join(",") !== requestedPublic.join(",") ||
+            requestedPublic.some((key) => beforeRules[key] !== afterRules[key]);
           if (dry_run) {
             return toolResult("Rules update dry run", {
               action: "set-rules",
               collection,
+              beforeRules,
+              afterRules,
               previousPublic,
               requestedPublic,
               publicExposureChanged,
@@ -844,30 +850,17 @@ export function registerAuthRulesFileTools(
             });
           }
           if (publicExposureChanged) {
-            const args = { collection, rules };
-            const preview = { collection, previousPublic, requestedPublic };
-            if (!confirm_token) {
-              return toolResult("Public rules change preview; call again with confirm_token.", {
-                action: "preview",
-                ...preview,
-                confirm_token: createConfirmation(
-                  config.confirmationSecret,
-                  name,
-                  "pb_rules_set",
-                  args,
-                  preview,
-                ),
-              });
-            }
-            await consumeConfirmation(
-              config.stateDir,
-              config.confirmationSecret,
-              confirm_token,
-              name,
-              "pb_rules_set",
-              args,
-              preview,
-            );
+            const pending = await requireConfirmation({
+              stateDir: config.stateDir,
+              secret: config.confirmationSecret,
+              token: confirm_token,
+              instance: name,
+              action: "pb_rules_set",
+              args: { collection, rules },
+              preview: { collection, beforeRules, afterRules, previousPublic, requestedPublic },
+              message: "Public rules change preview; call again with confirm_token.",
+            });
+            if (pending) return pending;
           } else if (confirm_token) {
             throw new Error("confirm_token is only accepted for public rules changes.");
           }
@@ -898,8 +891,8 @@ export function registerAuthRulesFileTools(
             return {
               collection: collection.name,
               publicWriteRules: broadWriteRule(record),
-              publicListRule: record.listRule === "",
-              publicViewRule: record.viewRule === "",
+              publicListRule: isPublicOrUnauthenticatedRule(record.listRule),
+              publicViewRule: isPublicOrUnauthenticatedRule(record.viewRule),
               authCollection: collection.type === "auth",
             };
           }).filter((finding) =>
