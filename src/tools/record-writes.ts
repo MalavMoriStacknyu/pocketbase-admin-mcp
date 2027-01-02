@@ -6,6 +6,7 @@ import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { appendAudit } from "../safety/audit.js";
 import { consumeConfirmation, createConfirmation, requireConfirmation } from "../safety/confirmation.js";
+import { deletePreview } from "../safety/delete-preview.js";
 import {
   assertNoSensitiveFieldReferences,
   stripHiddenBatchFields,
@@ -38,12 +39,6 @@ interface DeleteRoot {
   id: string;
 }
 
-interface DeletePreview {
-  affectedRecords: number;
-  recordsByCollection: Record<string, number>;
-  affectedFileReferences: number;
-}
-
 async function writableCollection(client: PocketBaseClient, collectionName: string) {
   if (client.config.mode === "readonly") {
     throw new Error(`Instance "${client.config.url}" is readonly; set its mode to write or admin.`);
@@ -53,100 +48,6 @@ async function writableCollection(client: PocketBaseClient, collectionName: stri
     throw new Error(`Writes to system collection "${collection.name}" require admin mode.`);
   }
   return collection;
-}
-
-// PocketBase rejects filters over 3500 characters, so ids are matched in chunks.
-function idFilters(client: PocketBaseClient, expression: string, ids: string[]): string[] {
-  const filters: string[] = [];
-  let current = "";
-  for (const id of ids) {
-    const clause = client.pb.filter(expression, { id });
-    if (current && current.length + clause.length > 3000) {
-      filters.push(current);
-      current = "";
-    }
-    current += current ? ` || ${clause}` : clause;
-  }
-  if (current) filters.push(current);
-  return filters;
-}
-
-async function deletePreview(
-  client: PocketBaseClient,
-  roots: DeleteRoot[],
-): Promise<DeletePreview> {
-  const collections = await client.pb.collections.getFullList();
-  const maxAffectedRecords = 10_000;
-  const found = new Map<string, { collection: CollectionModel; record: Record<string, unknown> }>();
-  // Newly found records whose cascade children have not been looked up yet.
-  const pending = new Map<CollectionModel, string[]>();
-
-  async function collect(collection: CollectionModel, expression: string, ids: string[]) {
-    for (const filter of idFilters(client, expression, ids)) {
-      for (let page = 1, pages = 1; page <= pages; page += 1) {
-        const result = await client.pb.collection(collection.name).getList(page, 200, { filter });
-        pages = result.totalPages;
-        for (const record of result.items) {
-          const key = `${collection.id}:${record.id}`;
-          if (found.has(key)) continue;
-          found.set(key, { collection, record });
-          pending.set(collection, [...(pending.get(collection) ?? []), record.id]);
-        }
-        if (result.totalItems > maxAffectedRecords || found.size > maxAffectedRecords) {
-          throw new Error(
-            `Delete preview exceeds ${maxAffectedRecords} affected records; refusing an incomplete cascade preview.`,
-          );
-        }
-      }
-    }
-  }
-
-  for (const name of new Set(roots.map((root) => root.collection))) {
-    const collection = collections.find((candidate) => candidate.name === name || candidate.id === name);
-    if (!collection) {
-      throw new Error(`Collection "${name}" was not found while previewing deletes.`);
-    }
-    const ids = [...new Set(roots.filter((root) => root.collection === name).map((root) => root.id))];
-    await collect(collection, "id = {:id}", ids);
-    const missing = ids.find((id) => !found.has(`${collection.id}:${id}`));
-    if (missing !== undefined) {
-      throw new Error(`Record "${missing}" was not found in collection "${collection.name}".`);
-    }
-  }
-
-  while (pending.size > 0) {
-    const [parent, parentIds] = pending.entries().next().value!;
-    pending.delete(parent);
-    for (const child of collections) {
-      for (const field of child.fields) {
-        if (field.type !== "relation" || field.cascadeDelete !== true ||
-            field.collectionId !== parent.id) {
-          continue;
-        }
-        if (child.name.startsWith("_") && client.config.mode !== "admin") {
-          throw new Error(
-            `Delete may cascade into system collection "${child.name}", which requires admin mode.`,
-          );
-        }
-        await collect(child, `${field.name} ?= {:id}`, parentIds);
-      }
-    }
-  }
-
-  const recordsByCollection: Record<string, number> = {};
-  let affectedFileReferences = 0;
-  for (const { collection, record } of found.values()) {
-    recordsByCollection[collection.name] = (recordsByCollection[collection.name] ?? 0) + 1;
-    for (const field of collection.fields.filter((item) => item.type === "file")) {
-      affectedFileReferences += [record[field.name]].flat()
-        .filter((item) => typeof item === "string" && item.length > 0).length;
-    }
-  }
-  return {
-    affectedRecords: found.size,
-    recordsByCollection,
-    affectedFileReferences,
-  };
 }
 
 async function matchingRecordIds(

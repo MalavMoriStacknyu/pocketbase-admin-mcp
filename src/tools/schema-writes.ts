@@ -4,6 +4,7 @@ import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { consumeConfirmation, createConfirmation, requireConfirmation, stableJson } from "../safety/confirmation.js";
+import { deletePreview, hasCascadeRelation, MAX_PREVIEW_AFFECTED_RECORDS } from "../safety/delete-preview.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { changedRuleFields, newlyPublicRules, pickRules } from "../util/rules.js";
 import {
@@ -121,7 +122,15 @@ async function resolveRelations(
 async function collectionPreview(
   client: PocketBaseClient,
   collectionName: string,
-): Promise<{ collection: string; recordCount: number; fileReferenceCount: number }> {
+  options?: { includeCascades?: boolean },
+): Promise<{
+  collection: string;
+  recordCount: number;
+  fileReferenceCount: number;
+  affectedRecords?: number;
+  recordsByCollection?: Record<string, number>;
+  affectedFileReferences?: number;
+}> {
   const collection = await client.pb.collections.getOne(collectionName);
   const records = await client.pb.collection(collection.name).getList(1, 200, {
     fields: "id",
@@ -147,7 +156,55 @@ async function collectionPreview(
       }
     }
   }
-  return { collection: collection.name, recordCount: records.totalItems, fileReferenceCount };
+  if (!options?.includeCascades) {
+    return { collection: collection.name, recordCount: records.totalItems, fileReferenceCount };
+  }
+  if (records.totalItems === 0) {
+    return {
+      collection: collection.name,
+      recordCount: 0,
+      fileReferenceCount,
+      affectedRecords: 0,
+      recordsByCollection: {},
+      affectedFileReferences: 0,
+    };
+  }
+  const allCollections = await client.pb.collections.getFullList();
+  if (!hasCascadeRelation(allCollections, collection.id)) {
+    return {
+      collection: collection.name,
+      recordCount: records.totalItems,
+      fileReferenceCount,
+      affectedRecords: records.totalItems,
+      recordsByCollection: { [collection.name]: records.totalItems },
+      affectedFileReferences: fileReferenceCount,
+    };
+  }
+  if (records.totalItems > MAX_PREVIEW_AFFECTED_RECORDS) {
+    throw new Error(
+      `Collection preview exceeds ${MAX_PREVIEW_AFFECTED_RECORDS} records with cascade relations; refusing an incomplete cascade preview.`,
+    );
+  }
+  const ids = records.items.map((item) => item.id);
+  for (let page = 2; page <= records.totalPages; page += 1) {
+    const result = await client.pb.collection(collection.name).getList(page, 200, {
+      fields: "id",
+    });
+    ids.push(...result.items.map((item) => item.id));
+  }
+  const cascade = await deletePreview(
+    client,
+    ids.map((id) => ({ collection: collection.name, id })),
+    allCollections,
+  );
+  return {
+    collection: collection.name,
+    recordCount: records.totalItems,
+    fileReferenceCount,
+    affectedRecords: cascade.affectedRecords,
+    recordsByCollection: cascade.recordsByCollection,
+    affectedFileReferences: cascade.affectedFileReferences,
+  };
 }
 
 async function auditedSchemaWrite(
@@ -413,7 +470,7 @@ export function registerSchemaWriteTools(
     async ({ instance, collection, dry_run, create_backup, confirm_token }) => {
       try {
         const { name: instanceName, client } = await adminClient(clients, instance);
-        const preview = await collectionPreview(client, collection);
+        const preview = await collectionPreview(client, collection, { includeCascades: true });
         if (dry_run) {
           return toolResult("Collection delete dry run", {
             action: "delete",
@@ -478,7 +535,7 @@ export function registerSchemaWriteTools(
     async ({ instance, collection, dry_run, create_backup, confirm_token }) => {
       try {
         const { name: instanceName, client } = await adminClient(clients, instance);
-        const preview = await collectionPreview(client, collection);
+        const preview = await collectionPreview(client, collection, { includeCascades: true });
         if (dry_run) {
           return toolResult("Collection truncate dry run", {
             action: "truncate",

@@ -1130,6 +1130,44 @@ describe("PocketBase MCP stdio integration", () => {
     });
     expect(deleted.isError).not.toBe(true);
     await expect(seedClient.collections.getOne("mcp_m3_posts")).rejects.toMatchObject({ status: 404 });
+
+    // Truncate preview must include cascade-deleted child counts per collection.
+    const parentCol = await seedClient.collections.create({
+      name: `mcp_f6_parent_${Date.now()}`,
+      type: "base",
+      fields: [{ name: "title", type: "text" }],
+    });
+    const childCol = await seedClient.collections.create({
+      name: `mcp_f6_child_${Date.now()}`,
+      type: "base",
+      fields: [{
+        name: "parent",
+        type: "relation",
+        collectionId: parentCol.id,
+        cascadeDelete: true,
+        maxSelect: 1,
+      }],
+    });
+    const parentRec = await seedClient.collection(parentCol.name).create({ title: "parent" });
+    for (let index = 0; index < 3; index += 1) {
+      await seedClient.collection(childCol.name).create({ parent: parentRec.id });
+    }
+    const cascadeTruncatePreview = await schemaClient.callTool({
+      name: "pb_collection_truncate",
+      arguments: { collection: parentCol.name, create_backup: false },
+    });
+    expect(cascadeTruncatePreview.isError).not.toBe(true);
+    expect(cascadeTruncatePreview.structuredContent).toMatchObject({
+      data: {
+        collection: parentCol.name,
+        recordCount: 1,
+        affectedRecords: 4,
+        recordsByCollection: {
+          [parentCol.name]: 1,
+          [childCol.name]: 3,
+        },
+      },
+    });
   });
 
   it("provides auth, rules, and file tools with confirmation and allowed-folder safety", async () => {
