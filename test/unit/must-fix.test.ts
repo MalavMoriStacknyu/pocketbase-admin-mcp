@@ -29,6 +29,7 @@ beforeAll(async () => {
     const name = path.split("/")[3]!;
     const body = path.endsWith("_superusers/auth-with-password") ? { token: jwt("admin"), record: {} }
       : path.endsWith("auth-with-otp") || path.includes("/impersonate/") ? { token: jwt("user"), record: {} }
+      : path === "/api/files/token" ? { token: "superuser-file-token" }
       : path.endsWith("/meta/scaffolds") ? { base: { listRule: null, fields: [] } }
       : path.includes("/records") ? { id: "r1", collectionId: name, collectionName: name, items: [], totalItems: 0 }
       : name === "files_col" ? {
@@ -349,6 +350,24 @@ describe("audit regressions", () => {
       const tool = tools.find((item) => item.name === toolName);
       expect(tool, `${toolName} should be registered`).toBeDefined();
       expect(tool?.annotations?.readOnlyHint, `${toolName} must not have readOnlyHint: true`).toBe(false);
+    }
+  });
+
+  it("never mints or returns a files.getToken() token from pb_file_url", async () => {
+    for (const mode of ["readonly", "write", "admin"] as const) {
+      const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_MODE: mode });
+      const res = await call("pb_file_url", {
+        collection: "files_col",
+        id: "r1",
+        filename: "secret.txt",
+        protected: true,
+      });
+      expect(res.error).toBe(false);
+      expect(res.data.protected).toBe(false);
+      expect(res.data.url).toContain("/api/files/files_col/r1/secret.txt");
+      expect(res.data.url).not.toContain("token=");
+      expect(res.text).not.toContain("superuser-file-token");
+      expect(seen.some((line) => line.includes("/api/files/token"))).toBe(false);
     }
   });
 });

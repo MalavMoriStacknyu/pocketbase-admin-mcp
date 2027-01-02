@@ -1026,33 +1026,25 @@ export function registerAuthRulesFileTools(
     server.registerTool(
       "pb_file_url",
       {
-        description: "Build a public or private file URL. Private files require a temporary superuser file token.",
+        description: "Build a public unauthenticated file URL. For protected files, use pb_file_download instead.",
         inputSchema: z.object({
           instance: instanceInput,
           collection: collectionInput,
           id: z.string().min(1).max(255),
           filename: z.string().min(1).max(255),
-          protected: z.boolean().default(false),
         }),
         outputSchema: toolOutputSchema,
         annotations: readAnnotations,
       },
-      async ({ instance, collection, id, filename, protected: protectedFile }) => {
+      async ({ instance, collection, id, filename }) => {
         try {
           const { name, client } = instanceClient(clients, instance, "read");
           const record = await client.read(() =>
             client.pb.collection(collection).getOne(id));
-          const token = protectedFile
-            ? await client.read(() => client.pb.files.getToken())
-            : undefined;
-          const url = client.pb.files.getURL(
-            record,
-            filename,
-            token ? { token } : undefined,
-          );
+          const url = client.pb.files.getURL(record, filename);
           return toolResult(`File URL (instance "${name}")`, {
             url,
-            protected: protectedFile,
+            protected: false,
           });
         } catch (error) {
           return toolError(errorMessage(error));
