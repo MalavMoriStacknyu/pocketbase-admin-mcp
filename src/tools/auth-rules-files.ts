@@ -6,7 +6,7 @@ import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
-import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
+import { consumeConfirmation, createConfirmation, requireConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { prepareWritePath, writeContents } from "../util/paths.js";
 import { publicRuleFields } from "../util/rules.js";
@@ -110,20 +110,36 @@ export function registerAuthRulesFileTools(
     server.registerTool(
       "pb_user_create",
       {
-        description: "Create an auth-record user. Write mode is allowed except for _superusers.",
+        description: "Create an auth-record user. Write mode is allowed except for _superusers (which also requires confirmation).",
         inputSchema: z.object({
           instance: instanceInput,
           collection: collectionInput,
           data: recordDataInput,
+          confirm_token: z.string().min(1).max(4096).optional(),
         }),
         outputSchema: toolOutputSchema,
         annotations: writeAnnotations,
       },
-      async ({ instance, collection, data }) => {
+      async ({ instance, collection, data, confirm_token }) => {
         try {
           const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
-          return auditedWrite(config, client, name, "pb_user_create", { collection, data }, () =>
+          if (resolved.name === "_superusers") {
+            const pending = await requireConfirmation({
+              stateDir: config.stateDir,
+              secret: config.confirmationSecret,
+              token: confirm_token,
+              instance: name,
+              action: "pb_user_create",
+              args: { collection: resolved.name, data },
+              preview: { collection: resolved.name, fields: Object.keys(data).sort() },
+              message: "Superuser create preview; call again with confirm_token.",
+            });
+            if (pending) return pending;
+          } else if (confirm_token) {
+            throw new Error("confirm_token is only accepted for _superusers writes.");
+          }
+          return auditedWrite(config, client, name, "pb_user_create", { collection: resolved.name, data }, () =>
             client.pb.collection(resolved.name).create(data));
         } catch (error) {
           return toolError(errorMessage(error));
@@ -134,21 +150,37 @@ export function registerAuthRulesFileTools(
     server.registerTool(
       "pb_user_update",
       {
-        description: "Update an auth-record user. Write mode is allowed except for _superusers.",
+        description: "Update an auth-record user. Write mode is allowed except for _superusers (which also requires confirmation).",
         inputSchema: z.object({
           instance: instanceInput,
           collection: collectionInput,
           id: z.string().min(1).max(255),
           data: recordDataInput,
+          confirm_token: z.string().min(1).max(4096).optional(),
         }),
         outputSchema: toolOutputSchema,
         annotations: writeAnnotations,
       },
-      async ({ instance, collection, id, data }) => {
+      async ({ instance, collection, id, data, confirm_token }) => {
         try {
           const { name, client } = instanceClient(clients, instance, "write");
           const resolved = await authCollection(client, collection);
-          return auditedWrite(config, client, name, "pb_user_update", { collection, id, data }, () =>
+          if (resolved.name === "_superusers") {
+            const pending = await requireConfirmation({
+              stateDir: config.stateDir,
+              secret: config.confirmationSecret,
+              token: confirm_token,
+              instance: name,
+              action: "pb_user_update",
+              args: { collection: resolved.name, id, data },
+              preview: { collection: resolved.name, id, fields: Object.keys(data).sort() },
+              message: "Superuser update preview; call again with confirm_token.",
+            });
+            if (pending) return pending;
+          } else if (confirm_token) {
+            throw new Error("confirm_token is only accepted for _superusers writes.");
+          }
+          return auditedWrite(config, client, name, "pb_user_update", { collection: resolved.name, id, data }, () =>
             client.pb.collection(resolved.name).update(id, data));
         } catch (error) {
           return toolError(errorMessage(error));
@@ -382,39 +414,50 @@ export function registerAuthRulesFileTools(
     server.registerTool(
       "pb_user_request_email_change",
       {
-        description: "Impersonate one auth user briefly and request an email change. Admin mode only; never returns the impersonation token.",
+        description: "Impersonate one auth user briefly and request an email change. Admin mode only with confirmation; never returns the impersonation token.",
         inputSchema: z.object({
           instance: instanceInput,
           collection: collectionInput,
           id: z.string().min(1).max(255),
           newEmail: z.string().email(),
           duration: z.number().int().min(60).max(300).default(60),
+          confirm_token: z.string().min(1).max(4096).optional(),
         }),
         outputSchema: toolOutputSchema,
         annotations: writeAnnotations,
       },
-      async ({ instance, collection, id, newEmail, duration }) => {
+      async ({ instance, collection, id, newEmail, duration, confirm_token }) => {
         try {
           const { name, client } = instanceClient(clients, instance, "admin");
           const resolved = await authCollection(client, collection);
           if (resolved.name === "_superusers") throw new Error("Email-change requests cannot target _superusers.");
-          const impersonated = (await client.write(() =>
-            client.pb.collection(resolved.name).impersonate(id, duration)))
-            .autoAuthRefresh(false);
-          let result;
-          try {
-            result = await client.write(() =>
-              impersonated.collection(resolved.name).requestEmailChange(newEmail));
-          } finally {
-            impersonated.authStore.clear();
-          }
-          await appendAudit(config.stateDir, {
+          const pending = await requireConfirmation({
+            stateDir: config.stateDir,
+            secret: config.confirmationSecret,
+            token: confirm_token,
             instance: name,
-            tool: "pb_user_request_email_change",
-            arguments: { collection, id, newEmail },
-            outcome: "success",
+            action: "pb_user_request_email_change",
+            args: { collection: resolved.name, id, newEmail, duration },
+            preview: { collection: resolved.name, id, newEmail },
+            message: "Email-change request preview; call again with confirm_token.",
           });
-          return toolResult("Email-change request sent", result);
+          if (pending) return pending;
+          return auditedWrite(
+            config,
+            client,
+            name,
+            "pb_user_request_email_change",
+            { collection: resolved.name, id, newEmail },
+            async () => {
+              const impersonated = (await client.pb.collection(resolved.name).impersonate(id, duration))
+                .autoAuthRefresh(false);
+              try {
+                return await impersonated.collection(resolved.name).requestEmailChange(newEmail);
+              } finally {
+                impersonated.authStore.clear();
+              }
+            },
+          );
         } catch (error) {
           return toolError(errorMessage(error));
         }

@@ -1,12 +1,13 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { createHash } from "node:crypto";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import * as z from "zod/v4";
 import { EventSource } from "eventsource";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
-import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
+import { requireConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { isWithin, prepareWritePath, writeContents } from "../util/paths.js";
 import {
@@ -30,6 +31,29 @@ async function resolveInside(config: AppConfig, path: string, allowReserved = fa
   return prepareWritePath(root, path, "Dev file paths must resolve inside PB_MCP_DATA_DIR.", {
     allowReserved,
   });
+}
+
+async function previewDevPath(config: AppConfig, relativePath: string): Promise<string> {
+  const root = await realpath(dataRoot(config));
+  const resolved = resolve(root, relativePath);
+  let existing = dirname(resolved);
+  while (true) {
+    try {
+      const real = await realpath(existing);
+      if (!isWithin(root, real)) {
+        throw new Error("Dev file paths must resolve inside PB_MCP_DATA_DIR.");
+      }
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      existing = dirname(existing);
+    }
+  }
+  return resolved;
+}
+
+function sha256Hex(contents: string): string {
+  return createHash("sha256").update(contents, "utf8").digest("hex");
 }
 
 export interface LocalDevFile {
@@ -249,24 +273,23 @@ export function registerDevTools(
   if (canAdmin) server.registerTool(
     "pb_migration_create",
     {
-      description: "Create a JS PocketBase migration file in PB_MCP_DATA_DIR/pb_migrations.",
+      description: "Create a JS PocketBase migration file in PB_MCP_DATA_DIR/pb_migrations. Requires admin mode and confirmation.",
       inputSchema: z.object({
         instance: instanceInput,
         name: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
         up: z.string().min(1).max(100_000),
         down: z.string().max(100_000).default("// rollback: add implementation"),
+        confirm_token: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: writeAnnotations,
     },
-    async ({ instance, name, up, down }) => {
+    async ({ instance, name, up, down, confirm_token }) => {
       try {
         const { name: instanceName, client } = instanceClient(clients, instance);
         if (client.config.mode !== "admin") {
           throw new Error(`This tool requires admin mode for instance "${instanceName}".`);
         }
-        const timestamp = Math.floor(Date.now() / 1000);
-        const path = `pb_migrations/${timestamp}_${name}.js`;
         const source = [
           `/// <reference path="../pb_data/types.d.ts" />`,
           "",
@@ -277,6 +300,21 @@ export function registerDevTools(
           `});`,
           "",
         ].join("\n");
+        const previewPath = await previewDevPath(config, `pb_migrations/<timestamp>_${name}.js`);
+        const pending = await requireConfirmation({
+          stateDir: config.stateDir,
+          secret: config.confirmationSecret,
+          token: confirm_token,
+          instance: instanceName,
+          action: "pb_migration_create",
+          args: { name, up, down },
+          preview: { path: previewPath, sourceHash: sha256Hex(source) },
+          message: "Migration file creation preview; call again with confirm_token.",
+        });
+        if (pending) return pending;
+
+        const timestamp = Math.floor(Date.now() / 1000);
+        const path = `pb_migrations/${timestamp}_${name}.js`;
         return await writeDevFile(
           config,
           instanceName,
@@ -296,17 +334,18 @@ export function registerDevTools(
   if (canAdmin) server.registerTool(
     "pb_hook_scaffold",
     {
-      description: "Create a pb_hooks JavaScript scaffold for an event, route, or cron.",
+      description: "Create a pb_hooks JavaScript scaffold for an event, route, or cron. Requires admin mode and confirmation.",
       inputSchema: z.object({
         instance: instanceInput,
         kind: z.enum(["event", "route", "cron"]),
         name: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
+        confirm_token: z.string().min(1).max(4096).optional(),
         confirm_overwrite: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: destructiveAnnotations,
     },
-    async ({ instance, kind, name, confirm_overwrite }) => {
+    async ({ instance, kind, name, confirm_token, confirm_overwrite }) => {
       try {
         const { name: instanceName, client } = instanceClient(clients, instance);
         if (client.config.mode !== "admin") {
@@ -337,53 +376,32 @@ export function registerDevTools(
             "",
           ].join("\n");
         }
-        const args = { kind, name };
-        const resolved = await resolveInside(config, path, true);
-        let exists = true;
-        try {
-          await readFile(resolved);
-        } catch {
-          exists = false;
-        }
-        if (exists && !confirm_overwrite) {
-          const preview = { path: resolved, overwrite: true };
-          return toolResult("Hook file already exists; overwrite confirmation required.", {
-            action: "preview",
-            ...preview,
-            confirm_token: createConfirmation(
-              config.confirmationSecret,
-              instanceName,
-              "pb_hook_scaffold",
-              args,
-              preview,
-            ),
-          });
-        }
-        if (exists) {
-          if (!confirm_overwrite) {
-            throw new Error("Existing hook file requires confirm_overwrite.");
-          }
-          const preview = { path: resolved, overwrite: true };
-          await consumeConfirmation(
-            config.stateDir,
-            config.confirmationSecret,
-            confirm_overwrite,
-            instanceName,
-            "pb_hook_scaffold",
-            args,
-            preview,
-          );
-        }
-        await writeDevFile(
+        const previewPath = await previewDevPath(config, path);
+        const exists = (await readIfExists(previewPath)) !== undefined;
+        const pending = await requireConfirmation({
+          stateDir: config.stateDir,
+          secret: config.confirmationSecret,
+          token: confirm_token ?? confirm_overwrite,
+          instance: instanceName,
+          action: "pb_hook_scaffold",
+          args: { kind, name },
+          preview: { path: previewPath, overwrite: exists, sourceHash: sha256Hex(source) },
+          message: exists
+            ? "Hook file already exists; overwrite confirmation required."
+            : "Hook scaffold creation preview; call again with confirm_token.",
+        });
+        if (pending) return pending;
+
+        return await writeDevFile(
           config,
           instanceName,
           "pb_hook_scaffold",
-          args,
+          { kind, name },
           path,
           source,
           exists,
+          true,
         );
-        return toolResult("Hook scaffold created", { path: resolved });
       } catch (error) {
         return toolError(errorMessage(error));
       }

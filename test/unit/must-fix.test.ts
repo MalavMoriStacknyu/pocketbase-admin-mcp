@@ -16,6 +16,7 @@ const jwt = (who: string) =>
 let pocketBase: Server;
 let url: string;
 let stateDir: string;
+let failEmailChange = false;
 const seen: string[] = [];
 
 beforeAll(async () => {
@@ -26,10 +27,18 @@ beforeAll(async () => {
       : request.headers.authorization === jwt("user") ? "user" : "guest";
     seen.push(`${request.method} ${path} ${who}`);
     if (path === "/api/backups") return; // never answers
+    if (failEmailChange && path.endsWith("/request-email-change")) {
+      response.statusCode = 400;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ status: 400, message: "email change rejected" }));
+      return;
+    }
     const name = path.split("/")[3]!;
     const body = path.endsWith("_superusers/auth-with-password") ? { token: jwt("admin"), record: {} }
       : path.endsWith("auth-with-otp") || path.includes("/impersonate/") ? { token: jwt("user"), record: {} }
       : path === "/api/files/token" ? { token: "superuser-file-token" }
+      : path === "/api/settings" ? { batch: { enabled: true, maxRequests: 50 } }
+      : path === "/api/batch" ? []
       : path.endsWith("/meta/scaffolds") ? { base: { listRule: null, fields: [] } }
       : path.includes("/records") ? { id: "r1", collectionId: name, collectionName: name, items: [], totalItems: 0 }
       : name === "files_col" ? {
@@ -40,7 +49,7 @@ beforeAll(async () => {
           indexes: [],
           listRule: null,
         }
-      : { id: name, name, type: name === "users" ? "auth" : "base", fields: [], indexes: [], listRule: null };
+      : { id: name, name, type: name === "users" || name === "_superusers" ? "auth" : "base", fields: [], indexes: [], listRule: null };
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify(body));
   });
@@ -369,5 +378,170 @@ describe("audit regressions", () => {
       expect(res.text).not.toContain("superuser-file-token");
       expect(seen.some((line) => line.includes("/api/files/token"))).toBe(false);
     }
+  });
+
+  it.each([
+    ["meta", { meta: { appName: "Acme" } }],
+    ["rateLimits", { rateLimits: { enabled: true } }],
+    ["trustedProxy", { trustedProxy: { headers: ["X-Forwarded-For"] } }],
+    ["logs", { logs: { maxDays: 7 } }],
+  ])("requires confirmation for pb_settings_update on %s", async (_label, settings) => {
+    const call = await connect();
+    const preview = await call("pb_settings_update", { settings });
+    expect(preview.error).toBe(false);
+    expect(preview.data.action).toBe("preview");
+    expect(preview.data.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.startsWith("PATCH /api/settings"))).toBe(false);
+
+    const confirmed = await call("pb_settings_update", {
+      settings,
+      confirm_token: preview.data.confirm_token,
+    });
+    expect(confirmed.error).toBe(false);
+    expect(seen.some((line) => line.startsWith("PATCH /api/settings"))).toBe(true);
+  });
+
+  it("requires confirmation for _superusers writes across user, record, and batch tools", async () => {
+    const call = await connect();
+    const cases: Array<{ tool: string; args: Record<string, unknown>; method: string }> = [
+      {
+        tool: "pb_user_create",
+        args: { collection: "_superusers", data: { email: "a@b.co", password: "secret", passwordConfirm: "secret" } },
+        method: "POST",
+      },
+      {
+        tool: "pb_user_update",
+        args: { collection: "_superusers", id: "su1", data: { email: "a2@b.co" } },
+        method: "PATCH",
+      },
+      {
+        tool: "pb_record_create",
+        args: { collection: "_superusers", data: { email: "b@b.co", password: "secret", passwordConfirm: "secret" } },
+        method: "POST",
+      },
+      {
+        tool: "pb_record_update",
+        args: { collection: "_superusers", id: "su1", data: { email: "b2@b.co" } },
+        method: "PATCH",
+      },
+      {
+        tool: "pb_records_batch",
+        args: {
+          requests: [
+            { action: "create", collection: "_superusers", data: { email: "c@b.co" } },
+            { action: "update", collection: "_superusers", id: "su1", data: { email: "c2@b.co" } },
+            { action: "upsert", collection: "_superusers", data: { id: "su2", email: "c3@b.co" } },
+          ],
+        },
+        method: "POST",
+      },
+    ];
+
+    for (const { tool, args, method } of cases) {
+      const preview = await call(tool, args);
+      expect(preview.error, `${tool} preview should succeed`).toBe(false);
+      expect(preview.data.action).toBe("preview");
+      expect(preview.data.confirm_token).toBeTypeOf("string");
+      expect(seen.some((line) => line.startsWith(`${method} `))).toBe(false);
+
+      const confirmed = await call(tool, { ...args, confirm_token: preview.data.confirm_token });
+      expect(confirmed.error, `${tool} confirmed call should succeed`).toBe(false);
+      expect(seen.some((line) => line.startsWith(`${method} `))).toBe(true);
+    }
+
+    // Regular collections continue to work without confirm_token.
+    expect((await call("pb_user_create", { collection: "users", data: { email: "u@b.co" } })).error).toBe(false);
+    expect((await call("pb_record_create", { collection: "posts", data: { title: "hi" } })).error).toBe(false);
+  });
+
+  it("requires confirmation for initial pb_migration_create and pb_hook_scaffold", async () => {
+    const { existsSync } = await import("node:fs");
+    const { readdir } = await import("node:fs/promises");
+    const devDir = await mkdtemp(join(stateDir, "dev-confirm-"));
+    const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_DATA_DIR: devDir });
+
+    const migArgs = { name: "add_posts", up: "app.save(new Collection({ name: 'x' }));" };
+    const migPreview = await call("pb_migration_create", migArgs);
+    expect(migPreview.error).toBe(false);
+    expect(migPreview.data.action).toBe("preview");
+    expect(migPreview.data.sourceHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(migPreview.data.confirm_token).toBeTypeOf("string");
+    expect(existsSync(join(devDir, "pb_migrations"))).toBe(false);
+
+    const migConfirm = await call("pb_migration_create", {
+      ...migArgs,
+      confirm_token: migPreview.data.confirm_token,
+    });
+    expect(migConfirm.error).toBe(false);
+    expect((await readdir(join(devDir, "pb_migrations"))).length).toBe(1);
+
+    const hookArgs = { kind: "route", name: "ping" };
+    const hookPreview = await call("pb_hook_scaffold", hookArgs);
+    expect(hookPreview.error).toBe(false);
+    expect(hookPreview.data.action).toBe("preview");
+    expect(hookPreview.data.overwrite).toBe(false);
+    expect(hookPreview.data.sourceHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(hookPreview.data.confirm_token).toBeTypeOf("string");
+    expect(existsSync(join(devDir, "pb_hooks"))).toBe(false);
+
+    const hookCreate = await call("pb_hook_scaffold", {
+      ...hookArgs,
+      confirm_token: hookPreview.data.confirm_token,
+    });
+    expect(hookCreate.error).toBe(false);
+    expect(existsSync(join(devDir, "pb_hooks", "ping.pb.js"))).toBe(true);
+
+    // Overwriting an existing hook still accepts confirm_overwrite as fallback alias.
+    const overwritePreview = await call("pb_hook_scaffold", hookArgs);
+    expect(overwritePreview.data.overwrite).toBe(true);
+    const overwriteConfirm = await call("pb_hook_scaffold", {
+      ...hookArgs,
+      confirm_overwrite: overwritePreview.data.confirm_token,
+    });
+    expect(overwriteConfirm.error).toBe(false);
+  });
+
+  it("requires confirmation and audits failures for pb_user_request_email_change", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const call = await connect();
+    const args = { collection: "users", id: "u1", newEmail: "new@example.com" };
+    const preview = await call("pb_user_request_email_change", args);
+    expect(preview.error).toBe(false);
+    expect(preview.data.action).toBe("preview");
+    expect(preview.data.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.includes("/impersonate/") || line.includes("/request-email-change"))).toBe(false);
+
+    const ok = await call("pb_user_request_email_change", {
+      ...args,
+      confirm_token: preview.data.confirm_token,
+    });
+    expect(ok.error).toBe(false);
+    expect(seen.some((line) => line.includes("/request-email-change"))).toBe(true);
+
+    const failPreview = await call("pb_user_request_email_change", args);
+    failEmailChange = true;
+    try {
+      const failed = await call("pb_user_request_email_change", {
+        ...args,
+        confirm_token: failPreview.data.confirm_token,
+      });
+      expect(failed.error).toBe(true);
+    } finally {
+      failEmailChange = false;
+    }
+
+    const audit = await readFile(join(stateDir, "audit.jsonl"), "utf8");
+    const entries = audit
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { tool: string; outcome: string });
+    expect(entries).toContainEqual(expect.objectContaining({
+      tool: "pb_user_request_email_change",
+      outcome: "success",
+    }));
+    expect(entries).toContainEqual(expect.objectContaining({
+      tool: "pb_user_request_email_change",
+      outcome: "failure",
+    }));
   });
 });

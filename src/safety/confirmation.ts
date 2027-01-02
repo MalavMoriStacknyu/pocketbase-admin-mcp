@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, open, readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { toolResult } from "../util/output.js";
 
 const confirmationLifetimeMs = 5 * 60 * 1000;
 
@@ -155,4 +156,45 @@ export async function consumeConfirmation(
     }
     throw error;
   }
+}
+
+/**
+ * Returns a preview response with a one-time `confirm_token` when `token` is absent,
+ * or verifies and consumes `token` when present.
+ */
+export async function requireConfirmation(params: {
+  stateDir: string;
+  secret: string | undefined;
+  token: string | undefined;
+  instance: string;
+  action: string;
+  args: unknown;
+  preview: Record<string, unknown>;
+  message: string;
+  extra?: Record<string, unknown>;
+}): Promise<ReturnType<typeof toolResult> | undefined> {
+  if (!params.token) {
+    return toolResult(params.message, {
+      action: "preview",
+      ...params.preview,
+      confirm_token: createConfirmation(
+        params.secret,
+        params.instance,
+        params.action,
+        params.args,
+        params.preview,
+      ),
+      ...params.extra,
+    });
+  }
+  await consumeConfirmation(
+    params.stateDir,
+    params.secret,
+    params.token,
+    params.instance,
+    params.action,
+    params.args,
+    params.preview,
+  );
+  return undefined;
 }

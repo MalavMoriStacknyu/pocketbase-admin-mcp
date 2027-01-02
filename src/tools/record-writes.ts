@@ -5,7 +5,7 @@ import type { CollectionModel } from "pocketbase";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { appendAudit } from "../safety/audit.js";
-import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
+import { consumeConfirmation, createConfirmation, requireConfirmation } from "../safety/confirmation.js";
 import { assertNoSensitiveFieldReferences } from "../safety/field-exposure.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { redactSecrets, toolOutputSchema, toolResult } from "../util/output.js";
@@ -649,16 +649,36 @@ export function registerRecordWriteTools(
   server.registerTool(
     "pb_record_create",
     {
-      description: 'Create a record. Requires write or admin mode. Example: {"collection":"posts","data":{"title":"Hello"}}.',
-      inputSchema: z.object({ ...commonInput, collection: collectionInput, data: recordDataInput }),
+      description: 'Create a record. Requires write or admin mode (_superusers writes also require confirmation). Example: {"collection":"posts","data":{"title":"Hello"}}.',
+      inputSchema: z.object({
+        ...commonInput,
+        collection: collectionInput,
+        data: recordDataInput,
+        confirm_token: z.string().min(1).max(4096).optional(),
+      }),
       outputSchema: toolOutputSchema,
       annotations: writeAnnotations,
     },
-    async ({ instance, collection, data }) => {
+    async ({ instance, collection, data, confirm_token }) => {
       try {
         const { name, client } = instanceClient(clients, instance);
         const resolved = await writableCollection(client, collection);
-        return auditedWrite(config, client, name, "pb_record_create", { collection, data }, () =>
+        if (resolved.name === "_superusers") {
+          const pending = await requireConfirmation({
+            stateDir: config.stateDir,
+            secret: config.confirmationSecret,
+            token: confirm_token,
+            instance: name,
+            action: "pb_record_create",
+            args: { collection: resolved.name, data },
+            preview: { collection: resolved.name, fields: Object.keys(data).sort() },
+            message: "Superuser record create preview; call again with confirm_token.",
+          });
+          if (pending) return pending;
+        } else if (confirm_token) {
+          throw new Error("confirm_token is only accepted for _superusers writes.");
+        }
+        return auditedWrite(config, client, name, "pb_record_create", { collection: resolved.name, data }, () =>
           client.pb.collection(resolved.name).create(data));
       } catch (error) {
         return toolError(errorMessage(error));
@@ -669,21 +689,37 @@ export function registerRecordWriteTools(
   server.registerTool(
     "pb_record_update",
     {
-      description: 'Update a record by ID. Requires write or admin mode. Example: {"collection":"posts","id":"RECORD_ID","data":{"title":"Updated"}}.',
+      description: 'Update a record by ID. Requires write or admin mode (_superusers writes also require confirmation). Example: {"collection":"posts","id":"RECORD_ID","data":{"title":"Updated"}}.',
       inputSchema: z.object({
         ...commonInput,
         collection: collectionInput,
         id: z.string().min(1).max(255),
         data: recordDataInput,
+        confirm_token: z.string().min(1).max(4096).optional(),
       }),
       outputSchema: toolOutputSchema,
       annotations: writeAnnotations,
     },
-    async ({ instance, collection, id, data }) => {
+    async ({ instance, collection, id, data, confirm_token }) => {
       try {
         const { name, client } = instanceClient(clients, instance);
         const resolved = await writableCollection(client, collection);
-        return auditedWrite(config, client, name, "pb_record_update", { collection, id, data }, () =>
+        if (resolved.name === "_superusers") {
+          const pending = await requireConfirmation({
+            stateDir: config.stateDir,
+            secret: config.confirmationSecret,
+            token: confirm_token,
+            instance: name,
+            action: "pb_record_update",
+            args: { collection: resolved.name, id, data },
+            preview: { collection: resolved.name, id, fields: Object.keys(data).sort() },
+            message: "Superuser record update preview; call again with confirm_token.",
+          });
+          if (pending) return pending;
+        } else if (confirm_token) {
+          throw new Error("confirm_token is only accepted for _superusers writes.");
+        }
+        return auditedWrite(config, client, name, "pb_record_update", { collection: resolved.name, id, data }, () =>
           client.pb.collection(resolved.name).update(id, data));
       } catch (error) {
         return toolError(errorMessage(error));
@@ -977,6 +1013,10 @@ export function registerRecordWriteTools(
           request.collection = collection.name;
         }
         const deletes = requests.filter((request) => request.action === "delete");
+        const superuserWrites = requests.filter(
+          (request): request is Exclude<typeof request, { action: "delete" }> =>
+            request.collection === "_superusers" && request.action !== "delete",
+        );
         const settings = await client.read(() => client.pb.settings.getAll());
         const batchSettings = settings.batch as { enabled?: unknown; maxRequests?: unknown } | undefined;
         if (batchSettings?.enabled !== true) {
@@ -993,38 +1033,43 @@ export function registerRecordWriteTools(
               "Delete-containing batches must contain deletes only. Use separate non-delete and delete batches.",
             );
           }
-          const args = { requests };
           const preview = await deletePreview(
             client,
             deletes.map(({ collection, id }) => ({ collection, id })),
           );
-          if (!confirm_token) {
-            return toolResult(
-              "Batch delete preview; call again with the returned confirm_token within 5 minutes.",
-              {
-                action: "preview",
-                ...preview,
-                confirm_token: createConfirmation(
-                  config.confirmationSecret,
-                  name,
-                  "pb_records_batch",
-                  args,
-                  preview,
-                ),
-              },
-            );
-          }
-          await consumeConfirmation(
-            config.stateDir,
-            config.confirmationSecret,
-            confirm_token,
-            name,
-            "pb_records_batch",
-            args,
-            preview,
-          );
+          const pending = await requireConfirmation({
+            stateDir: config.stateDir,
+            secret: config.confirmationSecret,
+            token: confirm_token,
+            instance: name,
+            action: "pb_records_batch",
+            args: { requests },
+            preview: { ...preview },
+            message: "Batch delete preview; call again with the returned confirm_token within 5 minutes.",
+          });
+          if (pending) return pending;
+        } else if (superuserWrites.length > 0) {
+          const pending = await requireConfirmation({
+            stateDir: config.stateDir,
+            secret: config.confirmationSecret,
+            token: confirm_token,
+            instance: name,
+            action: "pb_records_batch",
+            args: { requests },
+            preview: {
+              collection: "_superusers",
+              writeCount: superuserWrites.length,
+              actions: superuserWrites.map((request) => ({
+                action: request.action,
+                ...(request.action === "update" ? { id: request.id } : {}),
+                fields: Object.keys(request.data).sort(),
+              })),
+            },
+            message: "Superuser batch write preview; call again with confirm_token.",
+          });
+          if (pending) return pending;
         } else if (confirm_token) {
-          throw new Error("confirm_token is only accepted for a delete-containing batch.");
+          throw new Error("confirm_token is only accepted for a delete-containing batch or _superusers writes.");
         }
 
         return auditedWrite(config, client, name, "pb_records_batch", { requests }, async () => {

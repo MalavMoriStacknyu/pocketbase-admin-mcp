@@ -4,7 +4,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import * as z from "zod/v4";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
-import { consumeConfirmation, createConfirmation } from "../safety/confirmation.js";
+import { consumeConfirmation, createConfirmation, requireConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { prepareWritePath, writeContents } from "../util/paths.js";
 import {
@@ -24,6 +24,7 @@ function sensitiveSettingKeys(settings: Record<string, unknown>): string[] {
   const sensitive = [
     "smtp", "s3", "oauth2", "mfa", "otp", "auth", "password", "secret",
     "token", "email", "backup", "cors", "batch", "security",
+    "meta", "ratelimit", "trustedproxy", "logs",
   ];
   return Object.keys(settings).filter((key) => {
     const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -105,30 +106,17 @@ export function registerAdminTools(
         }
         const sensitiveKeys = sensitiveSettingKeys(settings);
         if (sensitiveKeys.length > 0) {
-          const args = { settings };
-          const preview = { sensitiveKeys };
-          if (!confirm_token) {
-            return toolResult("Sensitive settings change preview; call again with confirm_token.", {
-              action: "preview",
-              ...preview,
-              confirm_token: createConfirmation(
-                config.confirmationSecret,
-                name,
-                "pb_settings_update",
-                args,
-                preview,
-              ),
-            });
-          }
-          await consumeConfirmation(
-            config.stateDir,
-            config.confirmationSecret,
-            confirm_token,
-            name,
-            "pb_settings_update",
-            args,
-            preview,
-          );
+          const pending = await requireConfirmation({
+            stateDir: config.stateDir,
+            secret: config.confirmationSecret,
+            token: confirm_token,
+            instance: name,
+            action: "pb_settings_update",
+            args: { settings },
+            preview: { sensitiveKeys },
+            message: "Sensitive settings change preview; call again with confirm_token.",
+          });
+          if (pending) return pending;
         } else if (confirm_token) {
           throw new Error("confirm_token is only accepted for sensitive settings changes.");
         }
