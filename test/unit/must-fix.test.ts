@@ -364,8 +364,10 @@ describe("audit regressions", () => {
       "pb_backup_download",
       "pb_records_export",
       "pb_types_generate",
+      "pb_go_migration_generate",
       "pb_migration_create",
       "pb_hook_scaffold",
+      "pb_custom_send",
     ];
     for (const toolName of fsWriteTools) {
       const tool = tools.find((item) => item.name === toolName);

@@ -1711,10 +1711,12 @@ describe("PocketBase MCP stdio integration", () => {
     const { tools } = await m6Client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
       "pb_types_generate",
+      "pb_go_migration_generate",
       "pb_migrations_list",
       "pb_hooks_list",
       "pb_migration_create",
       "pb_hook_scaffold",
+      "pb_custom_send",
       "pb_client_snippet",
       "pb_realtime_watch",
       "pb_docs_search",
@@ -1726,6 +1728,7 @@ describe("PocketBase MCP stdio integration", () => {
       "security_review",
       "debug_api_error",
       "write_migration",
+      "write_go_hook",
       "optimize_query",
     ]));
 
@@ -1745,6 +1748,35 @@ describe("PocketBase MCP stdio integration", () => {
     expect(types.isError).not.toBe(true);
     expect(readFileSync(join(devDirectory, "pocketbase-types.ts"), "utf8"))
       .toContain("export interface");
+
+    const goTypes = await m6Client.callTool({
+      name: "pb_types_generate",
+      arguments: { language: "go", goStyle: "both", outputPath: "go/models/pocketbase_types.go" },
+    });
+    expect(goTypes.isError).not.toBe(true);
+    expect(readFileSync(join(devDirectory, "go", "models", "pocketbase_types.go"), "utf8"))
+      .toContain("ganigeorgiev.com/pocketbase/pocketbase/core");
+
+    const goMig = await m6Client.callTool({
+      name: "pb_go_migration_generate",
+      arguments: { collection: "mcp_test_posts", outputPath: "go/migrations/1_posts.go" },
+    });
+    expect(goMig.isError).not.toBe(true);
+    expect(readFileSync(join(devDirectory, "go", "migrations", "1_posts.go"), "utf8"))
+      .toContain("core.NewBaseCollection(\"mcp_test_posts\")");
+
+    const blockedCustom = await m6Client.callTool({
+      name: "pb_custom_send",
+      arguments: { path: "/api/collections" },
+    });
+    expect(blockedCustom.isError).toBe(true);
+
+    const customGuest = await m6Client.callTool({
+      name: "pb_custom_send",
+      arguments: { path: "/api/custom/smoke", authAs: "guest" },
+    });
+    expect(customGuest.isError).not.toBe(true);
+    expect((customGuest.structuredContent as { data: { status: number } }).data.status).toBe(404);
 
     const migrations = await m6Client.callTool({
       name: "pb_migrations_list",

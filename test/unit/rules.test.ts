@@ -17,6 +17,8 @@ describe("rule exposure helpers", () => {
     "true",
     "TRUE",
     "id != '' || @request.auth.id != ''",
+    "(id != '' || @request.auth.id != '')",
+    "(1 = 1)",
     "status = 'published'",
     "title = '@request.auth'",
   ])("flags %j as public or unauthenticated", (rule) => {

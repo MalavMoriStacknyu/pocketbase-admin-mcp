@@ -67,10 +67,11 @@ describe("delete confirmation tokens", () => {
 
     const freshToken = createConfirmation(secret, "default", "delete", args, preview);
     const [payload, signature] = freshToken.split(".");
+    const tamperedLast = signature!.at(-1) === "A" ? "B" : "A";
     await expect(consumeConfirmation(
       stateDir,
       secret,
-      `${payload}.${signature!.slice(0, -1)}A`,
+      `${payload}.${signature!.slice(0, -1)}${tamperedLast}`,
       "default",
       "delete",
       args,

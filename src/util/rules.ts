@@ -18,8 +18,9 @@ export function isPublicOrUnauthenticatedRule(rule: unknown): boolean {
   if (trimmed === "") return true;
 
   const compact = trimmed.replace(/\s+/g, "").toLowerCase();
-  if (TAUTOLOGY_CLAUSES.has(compact)) return true;
-  if (compact.split("||").some((branch) => TAUTOLOGY_CLAUSES.has(branch))) {
+  const unwrapped = compact.replace(/^\(+|\)+$/g, "");
+  if (TAUTOLOGY_CLAUSES.has(unwrapped)) return true;
+  if (compact.split("||").some((branch) => TAUTOLOGY_CLAUSES.has(branch.replace(/^\(+|\)+$/g, "")))) {
     return true;
   }
 
