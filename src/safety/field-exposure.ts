@@ -4,7 +4,7 @@ import { isSecretKey } from "../util/output.js";
 
 const FILTER_LITERALS = new Set(["true", "false", "null"]);
 const FILTER_PATH_REGEX =
-  /(?<![A-Za-z0-9_.])(@?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?::[A-Za-z_][A-Za-z0-9_]*)*)/g;
+  /(?<![A-Za-z0-9_.:])(@?[A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)*(?:\.[A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)*)*)/g;
 
 function stripFilterLiteralsAndPlaceholders(filter: string): string {
   let out = "";
@@ -79,6 +79,12 @@ function relationCollectionId(field: Record<string, unknown>): string | undefine
   return undefined;
 }
 
+// PocketBase matches collection names case-insensitively, so the guards must too.
+function findCollection(byKey: Map<string, CollectionModel>, key: string): CollectionModel | undefined {
+  const lower = key.toLowerCase();
+  return byKey.get(key) ?? [...byKey.values()].find((item) => item.name.toLowerCase() === lower);
+}
+
 function inspectPath(
   byKey: Map<string, CollectionModel>,
   startCollection: CollectionModel | undefined,
@@ -97,8 +103,9 @@ function inspectPath(
 
   if (parts[0]?.startsWith("@")) {
     if (parts[0] === "@collection" && parts.length >= 3) {
-      current = byKey.get(parts[1]!);
-      if (readonlyMode && (parts[1] === "_superusers" || current?.name === "_superusers")) {
+      const target = parts[1]!.replace(/:.*$/, "");
+      current = findCollection(byKey, target);
+      if (readonlyMode && (target.toLowerCase() === "_superusers" || current?.name === "_superusers")) {
         throw new Error('Filtering or sorting "_superusers" is not permitted in readonly mode.');
       }
       index = 2;
@@ -139,7 +146,7 @@ function inspectPath(
 
     const viaMatch = /^(.+)_via_([A-Za-z0-9_]+)$/.exec(segment);
     if (viaMatch && index < parts.length - 1) {
-      current = byKey.get(viaMatch[1]!);
+      current = findCollection(byKey, viaMatch[1]!);
       continue;
     }
 
@@ -169,7 +176,7 @@ export async function assertNoSensitiveFieldReferences(
     client.invalidateCollectionsCache();
     byKey = await client.getCollectionMap();
   }
-  const startCollection = byKey.get(collectionName);
+  const startCollection = findCollection(byKey, collectionName);
   const readonlyMode = client.config.mode === "readonly";
   if (readonlyMode && (collectionName === "_superusers" || startCollection?.name === "_superusers")) {
     throw new Error('Filtering or sorting "_superusers" is not permitted in readonly mode.');
@@ -206,7 +213,7 @@ function resolveExpandedCollection(
   }
   const viaMatch = /^(.+)_via_([A-Za-z0-9_]+)$/.exec(expandKey);
   if (viaMatch) {
-    return byKey.get(viaMatch[1]!);
+    return findCollection(byKey, viaMatch[1]!);
   }
   return undefined;
 }
@@ -223,6 +230,7 @@ function stripRecordObject(
     if (key === "expand" && isPlainRecord(value)) {
       const cleanedExpand: Record<string, unknown> = {};
       for (const [expandKey, expandValue] of Object.entries(value)) {
+        if (hidden.has(expandKey)) continue;
         const target = resolveExpandedCollection(byKey, collection, expandKey);
         if (Array.isArray(expandValue)) {
           cleanedExpand[expandKey] = expandValue.map((item) =>
@@ -266,7 +274,7 @@ export async function stripHiddenRecordFields<T>(
   if (Array.isArray(value)) {
     if (value.length === 0) return value;
     const byKey = await collectionMapFor(client, collectionName);
-    const collection = byKey.get(collectionName);
+    const collection = findCollection(byKey, collectionName);
     return value.map((item) =>
       isPlainRecord(item) ? stripRecordObject(byKey, collection, item) : item,
     ) as T;
@@ -274,7 +282,7 @@ export async function stripHiddenRecordFields<T>(
   if (isPlainRecord(value) && Array.isArray(value.items)) {
     if (value.items.length === 0) return value;
     const byKey = await collectionMapFor(client, collectionName);
-    const collection = byKey.get(collectionName);
+    const collection = findCollection(byKey, collectionName);
     return {
       ...value,
       items: value.items.map((item) =>
@@ -284,7 +292,7 @@ export async function stripHiddenRecordFields<T>(
   }
   if (isPlainRecord(value)) {
     const byKey = await collectionMapFor(client, collectionName);
-    const collection = byKey.get(collectionName);
+    const collection = findCollection(byKey, collectionName);
     return stripRecordObject(byKey, collection, value) as T;
   }
   return value;
