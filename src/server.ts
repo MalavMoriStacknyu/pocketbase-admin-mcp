@@ -9,6 +9,7 @@ import { registerRecordWriteTools } from "./tools/record-writes.js";
 import { registerSchemaWriteTools } from "./tools/schema-writes.js";
 import { registerAuthRulesFileTools } from "./tools/auth-rules-files.js";
 import { registerAdminTools } from "./tools/admin-m5.js";
+import { registerCustomSendTools } from "./tools/custom-send.js";
 import { registerDevTools } from "./tools/dev-m6.js";
 import { registerM6Extras } from "./m6.js";
 import { isToolAllowed, isToolAllowedForAnyInstance, targetedInstances } from "./safety/tool-policy.js";
@@ -419,6 +420,7 @@ export function createServer(config: AppConfig, clients = createClients(config))
   registerAuthRulesFileTools(server, config, clients);
   registerAdminTools(server, config, clients);
   registerDevTools(server, config, clients);
+  registerCustomSendTools(server, config, clients);
   registerM6Extras(server, config, clients);
   return server;
 }
