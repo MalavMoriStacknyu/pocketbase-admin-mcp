@@ -34,6 +34,7 @@ const BLOCKED_API_PREFIXES = [
 const FORBIDDEN_HEADER_NAMES = new Set([
   "authorization",
   "cookie",
+  "forwarded",
   "host",
   "content-length",
   "transfer-encoding",
@@ -41,6 +42,8 @@ const FORBIDDEN_HEADER_NAMES = new Set([
   "x-forwarded-for",
   "x-forwarded-host",
   "x-forwarded-proto",
+  "x-http-method-override",
+  "x-method-override",
   "x-real-ip",
 ]);
 
@@ -104,13 +107,17 @@ export function validateCustomPath(rawPath: string): {
   const normalizedDecoded = decodePathPass(parsed.pathname)
     .replace(/\/{2,}/g, "/")
     .replace(/\/+$/, "") || "/";
-  const lower = normalizedDecoded.toLowerCase();
+  const normalizedMultiDecoded = decodedPathOnly
+    .replace(/\/{2,}/g, "/")
+    .replace(/\/+$/, "") || "/";
 
-  for (const prefix of BLOCKED_API_PREFIXES) {
-    if (lower === prefix || lower.startsWith(`${prefix}/`)) {
-      throw new Error(
-        `Built-in PocketBase route "${prefix}" is blocked in pb_custom_send; use the dedicated MCP tool instead.`,
-      );
+  for (const candidate of [normalizedDecoded.toLowerCase(), normalizedMultiDecoded.toLowerCase()]) {
+    for (const prefix of BLOCKED_API_PREFIXES) {
+      if (candidate === prefix || candidate.startsWith(`${prefix}/`)) {
+        throw new Error(
+          `Built-in PocketBase route "${prefix}" is blocked in pb_custom_send; use the dedicated MCP tool instead.`,
+        );
+      }
     }
   }
 
@@ -241,7 +248,8 @@ export function registerCustomSendTools(
           ? "write"
           : "read";
 
-      const auditArgs = { path, method, query, headers, body, authAs, asUser };
+      const headerNames = headers ? Object.keys(headers) : undefined;
+      const auditArgs = { path, method, query, headerNames, body, authAs, asUser };
 
       try {
         const { name, client } = instanceClient(clients, instance, requiredAccess);

@@ -117,6 +117,7 @@ describe("pb_custom_send", () => {
     "/api/sql",
     "/API/SQL",
     "/api/%73%71%6c",
+    "/api/%2573ql",
     "/api/collections",
     "/api/collections/posts/records",
     "/api/settings",
@@ -189,6 +190,13 @@ describe("pb_custom_send", () => {
     const badHeader = await call({ path: "/api/custom/ping", headers: { Authorization: "Bearer evil" } });
     expect(badHeader.error).toBe(true);
     expect(badHeader.text).toContain("Authorization");
+
+    const overrideHeader = await call({
+      path: "/api/custom/ping",
+      headers: { "X-HTTP-Method-Override": "DELETE" },
+    });
+    expect(overrideHeader.error).toBe(true);
+    expect(overrideHeader.text).toContain("X-HTTP-Method-Override");
 
     const dryRun = await call({ path: "/api/custom/items", method: "POST", body: { name: "a" }, dry_run: true });
     expect(dryRun.error).toBe(false);
