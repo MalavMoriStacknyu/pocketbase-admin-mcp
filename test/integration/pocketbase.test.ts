@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:net";
@@ -17,6 +17,7 @@ const releaseHost = "https://ganigeorgiev.com";
 const adminEmail = "mcp-integration@example.invalid";
 const adminPassword = "integration-only-password-123";
 const timeoutMs = 30_000;
+const downloadTimeoutMs = 120_000;
 
 let tempDirectory: string;
 let dataDirectory: string;
@@ -45,7 +46,15 @@ function releasePlatform(): { os: string; arch: string } {
 }
 
 async function downloadPocketBase(): Promise<string> {
+  if (process.env.PB_TEST_BIN) return process.env.PB_TEST_BIN;
   const { os, arch } = releasePlatform();
+  const binaryName = process.platform === "win32" ? "pocketbase.exe" : "pocketbase";
+  const cacheDirectory = join(tmpdir(), "pocketbase-mcp-test-cache", `${pocketBaseVersion}-${os}-${arch}`);
+  const cachedBinary = join(cacheDirectory, binaryName);
+  if (existsSync(cachedBinary)) {
+    return cachedBinary;
+  }
+
   const archiveName = `pocketbase_${pocketBaseVersion}_${os}_${arch}.zip`;
   const query = new URLSearchParams({
     filter: `tag="v${pocketBaseVersion}"`,
@@ -53,7 +62,7 @@ async function downloadPocketBase(): Promise<string> {
   });
   const releaseResponse = await fetch(
     `${releaseHost}/api/collections/releases/records?${query}`,
-    { signal: AbortSignal.timeout(timeoutMs) },
+    { signal: AbortSignal.timeout(downloadTimeoutMs) },
   );
   if (!releaseResponse.ok) {
     throw new Error(`Unable to retrieve PocketBase v${pocketBaseVersion} release metadata (HTTP ${releaseResponse.status}).`);
@@ -69,7 +78,7 @@ async function downloadPocketBase(): Promise<string> {
   const assetUrl = (filename: string) =>
     `${releaseHost}/api/files/${encodeURIComponent(release.collectionId)}/${encodeURIComponent(release.id)}/${encodeURIComponent(filename)}`;
   const checksumResponse = await fetch(assetUrl("checksums.txt"), {
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: AbortSignal.timeout(downloadTimeoutMs),
   });
   if (!checksumResponse.ok) {
     throw new Error(`Unable to download the official PocketBase v${pocketBaseVersion} checksums (HTTP ${checksumResponse.status}).`);
@@ -82,7 +91,7 @@ async function downloadPocketBase(): Promise<string> {
   }
 
   const archiveResponse = await fetch(assetUrl(archiveName), {
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: AbortSignal.timeout(downloadTimeoutMs),
   });
   if (!archiveResponse.ok) {
     throw new Error(`Unable to download PocketBase v${pocketBaseVersion} (HTTP ${archiveResponse.status}).`);
@@ -93,19 +102,16 @@ async function downloadPocketBase(): Promise<string> {
     throw new Error(`PocketBase v${pocketBaseVersion} archive SHA-256 verification failed.`);
   }
 
-  const extractionDirectory = join(tempDirectory, "pocketbase");
-  await mkdir(extractionDirectory);
-  const binaryName = process.platform === "win32" ? "pocketbase.exe" : "pocketbase";
   const binaryContents = unzipSync(archive)[binaryName];
   if (!binaryContents) {
     throw new Error(`PocketBase v${pocketBaseVersion} archive does not contain ${binaryName}.`);
   }
-  const binaryPath = join(extractionDirectory, binaryName);
-  await writeFile(binaryPath, binaryContents);
+  await mkdir(cacheDirectory, { recursive: true });
+  await writeFile(cachedBinary, binaryContents);
   if (process.platform !== "win32") {
-    await chmod(binaryPath, 0o755);
+    await chmod(cachedBinary, 0o755);
   }
-  return binaryPath;
+  return cachedBinary;
 }
 
 async function waitForHealth(): Promise<void> {
@@ -909,6 +915,29 @@ describe("PocketBase MCP stdio integration", () => {
       "pb_schema_import",
     ]));
     expect(tools.map((tool) => tool.name)).not.toContain("pb_view_preview");
+
+    const blockedViewCreate = await schemaClient.callTool({
+      name: "pb_collection_create",
+      arguments: {
+        name: "mcp_blocked_view",
+        type: "view",
+        data: { viewQuery: "SELECT id, (tokenKey || '') AS a FROM _superusers" },
+      },
+    });
+    expect(blockedViewCreate.isError).toBe(true);
+
+    const viewCreatePreview = await schemaClient.callTool({
+      name: "pb_collection_create",
+      arguments: {
+        name: "mcp_safe_view",
+        type: "view",
+        data: { viewQuery: "SELECT id, title FROM mcp_test_posts" },
+      },
+    });
+    expect(viewCreatePreview.isError).not.toBe(true);
+    expect((viewCreatePreview.structuredContent as { data: { confirm_token?: string } }).data.confirm_token)
+      .toBeTypeOf("string");
+    await expect(seedClient.collections.getOne("mcp_safe_view")).rejects.toMatchObject({ status: 404 });
 
     const dryCreate = await schemaClient.callTool({
       name: "pb_collection_create",

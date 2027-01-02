@@ -21,6 +21,13 @@ const instanceInput = z.string().min(1).max(63).optional();
 const collectionInput = z.string().min(1).max(255);
 const fieldInput = z.record(z.string(), z.unknown());
 const collectionDataInput = z.record(z.string(), z.unknown());
+const BLOCKED_VIEW_TABLES = /\b(_superusers|_collections|_mfas|_otps|_authorigins|_externalauths|_params)\b/i;
+
+function assertSafeViewQuery(query: string, tool = "pb_view_preview"): void {
+  if (BLOCKED_VIEW_TABLES.test(query)) {
+    throw new Error(`${tool} cannot query PocketBase internal system tables.`);
+  }
+}
 
 // Handlers also call client.pb directly, which does not log in by itself.
 async function adminClient(clients: Map<string, PocketBaseClient>, instance?: string) {
@@ -258,6 +265,9 @@ export function registerSchemaWriteTools(
     async ({ instance, name, type, fields, data, dry_run, confirm_token }) => {
       try {
         const { name: instanceName, client } = await adminClient(clients, instance);
+        if (typeof data?.viewQuery === "string") {
+          assertSafeViewQuery(data.viewQuery, "pb_collection_create");
+        }
         const scaffolds = await client.read(() => client.pb.collections.getScaffolds());
         const requestedType = type ?? (typeof data?.type === "string" ? data.type : "base");
         if (requestedType !== "base" && requestedType !== "auth" && requestedType !== "view") {
@@ -273,6 +283,9 @@ export function registerSchemaWriteTools(
           name: collectionName,
           type: requestedType,
         };
+        if (typeof body.viewQuery === "string") {
+          assertSafeViewQuery(body.viewQuery, "pb_collection_create");
+        }
         const requestedFields = fields ?? (Array.isArray(body.fields) ? body.fields : []);
         if (requestedFields.length > 0) {
           const customFields = await resolveRelations(client, requestedFields);
@@ -329,16 +342,28 @@ export function registerSchemaWriteTools(
         }
         // SAFETY: SDK models are plain JSON objects.
         const newlyPublic = newlyPublicRules(scaffold as unknown as Record<string, unknown>, body);
-        if (newlyPublic.length > 0) {
+        const viewQuery = typeof body.viewQuery === "string" && body.viewQuery.trim().length > 0
+          ? body.viewQuery
+          : undefined;
+        if (newlyPublic.length > 0 || viewQuery !== undefined) {
           const args = { name: collectionName, type: requestedType, fields, data };
-          const preview = { collection: collectionName, newlyPublic };
+          const preview = {
+            collection: collectionName,
+            newlyPublic,
+            ...(viewQuery !== undefined ? { viewQuery } : {}),
+          };
           if (!confirm_token) {
-            return toolResult("This opens rules to everyone; call again with confirm_token.", {
-              action: "preview",
-              ...preview,
-              confirm_token: createConfirmation(
-                config.confirmationSecret, instanceName, "pb_collection_create", args, preview),
-            });
+            return toolResult(
+              viewQuery !== undefined && newlyPublic.length === 0
+                ? "View collection creation preview; call again with confirm_token."
+                : "This opens rules to everyone; call again with confirm_token.",
+              {
+                action: "preview",
+                ...preview,
+                confirm_token: createConfirmation(
+                  config.confirmationSecret, instanceName, "pb_collection_create", args, preview),
+              },
+            );
           }
           await consumeConfirmation(
             config.stateDir, config.confirmationSecret, confirm_token,
@@ -379,6 +404,9 @@ export function registerSchemaWriteTools(
         const { name: instanceName, client } = await adminClient(clients, instance);
         const existing = await client.pb.collections.getOne(collection);
         const body: Record<string, unknown> = { ...existing, ...data };
+        if (typeof body.viewQuery === "string") {
+          assertSafeViewQuery(body.viewQuery, "pb_collection_update");
+        }
         if (Array.isArray(body.fields)) {
           body.fields = await resolveRelations(
             client,
@@ -397,6 +425,8 @@ export function registerSchemaWriteTools(
           !newFields.some((item) => item.id ? item.id === field.id : item.name === field.name));
         // SAFETY: SDK models are plain JSON objects.
         const existingRecord = existing as unknown as Record<string, unknown>;
+        const viewQueryChanged = typeof body.viewQuery === "string" &&
+          body.viewQuery !== (typeof existingRecord.viewQuery === "string" ? existingRecord.viewQuery : undefined);
         const preview = {
           collection: existing.name,
           renamedTo: typeof body.name === "string" ? body.name : existing.name,
@@ -404,6 +434,8 @@ export function registerSchemaWriteTools(
           removedFieldCount: removedFields.length,
           newlyPublic: newlyPublicRules(existingRecord, body),
           changedRules: changedRuleFields(existingRecord, body),
+          viewQueryChanged,
+          ...(viewQueryChanged ? { viewQuery: body.viewQuery } : {}),
         };
         if (dry_run) {
           return toolResult("Collection update dry run", {
@@ -413,9 +445,9 @@ export function registerSchemaWriteTools(
             wouldMutate: true,
           });
         }
-        if (removedFields.length > 0 || preview.newlyPublic.length > 0 || preview.changedRules.length > 0) {
+        if (removedFields.length > 0 || preview.newlyPublic.length > 0 || preview.changedRules.length > 0 || viewQueryChanged) {
           if (!confirm_token) {
-            return toolResult("Collection update preview; removing fields or changing rules requires a confirm_token.", {
+            return toolResult("Collection update preview; removing fields, changing rules, or updating viewQuery requires a confirm_token.", {
               action: "preview",
               ...preview,
               confirm_token: createConfirmation(
@@ -875,14 +907,6 @@ export function registerSchemaWriteTools(
     },
   );
 
-const BLOCKED_VIEW_TABLES = /\b(_superusers|_collections|_mfas|_otps|_authorigins|_externalauths|_params)\b/i;
-
-function assertSafeViewQuery(query: string): void {
-  if (BLOCKED_VIEW_TABLES.test(query)) {
-    throw new Error("pb_view_preview cannot query PocketBase internal system tables.");
-  }
-}
-
   if (config.toolsets.includes("sql")) {
     server.registerTool(
       "pb_view_preview",
@@ -1082,9 +1106,25 @@ function assertSafeViewQuery(query: string): void {
           return changedRuleFields(defaults, { ...defaults, ...importedRules })
             .map((rule) => `${String(item.name)}.${rule}`);
         });
+        for (const item of merged) {
+          const viewQuery = (item as Record<string, unknown>).viewQuery;
+          if (typeof viewQuery === "string") {
+            assertSafeViewQuery(viewQuery, "pb_schema_import");
+          }
+        }
+        const changedViewQueries = merged.flatMap((item: Record<string, unknown>) => {
+          const nextQuery = typeof item.viewQuery === "string" && item.viewQuery.trim().length > 0
+            ? item.viewQuery
+            : undefined;
+          if (!nextQuery) return [];
+          const current = existingByName.get(String(item.name)) as unknown as Record<string, unknown> | undefined;
+          const prevQuery = current && typeof current.viewQuery === "string" ? current.viewQuery : undefined;
+          return nextQuery !== prevQuery ? [String(item.name)] : [];
+        });
         const preview = {
           newlyPublic,
           changedRules,
+          changedViewQueries,
           deleteMissing,
           importedCollectionCount: collections.length,
           missingCollectionNames: missing.map((item) => item.name),
@@ -1101,9 +1141,9 @@ function assertSafeViewQuery(query: string): void {
         if (dry_run) {
           return toolResult("Schema import dry run", { action: "import", preview, wouldMutate: true });
         }
-        if (deleteMissing || newlyPublic.length > 0 || changedRules.length > 0) {
+        if (deleteMissing || newlyPublic.length > 0 || changedRules.length > 0 || changedViewQueries.length > 0) {
           if (!confirm_token) {
-            return toolResult("Schema import preview (deletes or rule changes); call again with confirm_token.", {
+            return toolResult("Schema import preview (deletes, rule changes, or view queries); call again with confirm_token.", {
               action: "preview",
               ...preview,
               confirm_token: createConfirmation(

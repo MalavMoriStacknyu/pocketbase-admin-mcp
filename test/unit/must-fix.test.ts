@@ -48,7 +48,7 @@ beforeAll(async () => {
           totalPages: 1,
           items: mockCollections,
         }
-      : path.endsWith("/meta/scaffolds") ? { base: { listRule: null, fields: [] } }
+      : path.endsWith("/meta/scaffolds") ? { base: { listRule: null, fields: [] }, view: { listRule: null, fields: [], viewQuery: "" } }
       : path.endsWith("/meta/dry-run-view") ? { fields: [], sample: [] }
       : path.includes("/records") ? { id: "r1", collectionId: name, collectionName: name, items: [], totalItems: 0 }
       : name === "files_col" ? {
@@ -910,5 +910,57 @@ describe("audit regressions", () => {
     const scratchMigs = await call("pb_migrations_list", { instance: "scratch" });
     expect(scratchMigs.error).toBe(false);
     expect(scratchMigs.data.count).toBe(1);
+  });
+
+  it("blocks internal system tables and requires confirmation for viewQuery across schema tools", async () => {
+    const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_TOOLSETS: "core,schema" });
+    seen.length = 0;
+
+    const createBlocked = await call("pb_collection_create", {
+      name: "leaked_su",
+      type: "view",
+      data: { viewQuery: "SELECT id, (tokenKey || '') AS a FROM _superusers" },
+    });
+    expect(createBlocked.error).toBe(true);
+    expect(createBlocked.text).toContain("system tables");
+
+    const updateBlocked = await call("pb_collection_update", {
+      collection: "posts",
+      data: { viewQuery: "SELECT id, options FROM _collections" },
+    });
+    expect(updateBlocked.error).toBe(true);
+    expect(updateBlocked.text).toContain("system tables");
+
+    const importBlocked = await call("pb_schema_import", {
+      collections: [{ name: "v", type: "view", viewQuery: "SELECT id FROM _superusers" }],
+      dry_run: false,
+    });
+    expect(importBlocked.error).toBe(true);
+    expect(importBlocked.text).toContain("system tables");
+
+    const validCreate = await call("pb_collection_create", {
+      name: "post_view",
+      type: "view",
+      data: { viewQuery: "SELECT id, title FROM posts" },
+    });
+    expect(validCreate.error).toBe(false);
+    expect(validCreate.data.action).toBe("preview");
+    expect(validCreate.data.viewQuery).toBe("SELECT id, title FROM posts");
+    expect(validCreate.data.confirm_token).toBeTypeOf("string");
+
+    const validUpdate = await call("pb_collection_update", {
+      collection: "posts",
+      data: { viewQuery: "SELECT id, title FROM posts" },
+    });
+    expect(validUpdate.error).toBe(false);
+    expect(validUpdate.data.confirm_token).toBeTypeOf("string");
+
+    const validImport = await call("pb_schema_import", {
+      collections: [{ name: "post_view", type: "view", viewQuery: "SELECT id, title FROM posts" }],
+      dry_run: false,
+    });
+    expect(validImport.error).toBe(false);
+    expect(validImport.data.confirm_token).toBeTypeOf("string");
+    expect(seen.some((line) => line.startsWith("POST ") || line.startsWith("PATCH "))).toBe(false);
   });
 });
