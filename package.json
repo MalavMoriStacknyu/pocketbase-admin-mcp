@@ -1,7 +1,7 @@
 {
   "name": "pocketbase-admin-mcp",
   "version": "0.1.5",
-  "description": "Production-oriented MCP server for inspecting and operating PocketBase",
+  "description": "MCP server for PocketBase administration: schema, records, auth, rules, files, backups, SQL, and dev workflows with safety guardrails",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -13,8 +13,21 @@
   },
   "keywords": [
     "mcp",
+    "mcp-server",
+    "model-context-protocol",
     "pocketbase",
-    "model-context-protocol"
+    "pocketbase-mcp",
+    "pocketbase-admin",
+    "database",
+    "sqlite",
+    "baas",
+    "backend-as-a-service",
+    "schema-management",
+    "migrations",
+    "ai-tools",
+    "claude",
+    "cursor",
+    "typescript"
   ],
   "engines": {
     "node": ">=24"
