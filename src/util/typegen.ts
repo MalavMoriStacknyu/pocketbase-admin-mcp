@@ -17,7 +17,9 @@ export interface SchemaCollection {
   id?: unknown;
   name: string;
   type?: unknown;
+  system?: unknown;
   fields?: SchemaField[];
+  [key: string]: unknown;
 }
 
 export function isGeneratedHeader(contents: string | undefined): boolean {

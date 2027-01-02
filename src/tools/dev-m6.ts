@@ -10,6 +10,7 @@ import { appendAudit } from "../safety/audit.js";
 import { requireConfirmation } from "../safety/confirmation.js";
 import { toolOutputSchema, toolResult } from "../util/output.js";
 import { isWithin, prepareWritePath, writeContents } from "../util/paths.js";
+import { generateGoMigration } from "../util/go-migration.js";
 import {
   generateGoTypes,
   generateTypeScriptTypes,
@@ -234,6 +235,71 @@ export function registerDevTools(
         return toolResult(`PocketBase ${language === "go" ? "Go" : "TypeScript"} types (instance "${name}")`, {
           filename: language === "go" ? "pocketbase_types.go" : "pocketbase-types.ts",
           language,
+          source,
+        });
+      } catch (error) {
+        return toolError(errorMessage(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "pb_go_migration_generate",
+    {
+      description:
+        "Generate a modern PocketBase Go (v0.43+) migration file (`m.Register`) from live collection schemas, preserving IDs, fields, rules, and indexes.",
+      inputSchema: z.object({
+        instance: instanceInput,
+        collection: z.string().min(1).max(255).optional(),
+        packageName: z
+          .string()
+          .regex(/^[a-z][a-z0-9_]*$/, "Go package name must be lowercase alphanumeric/underscore.")
+          .refine((value) => !GO_KEYWORDS.has(value), "Go package name must not be a Go keyword.")
+          .default("migrations"),
+        outputPath: z.string().min(1).max(4096).optional(),
+      }),
+      outputSchema: toolOutputSchema,
+      annotations: writeAnnotations,
+    },
+    async ({ instance, collection, packageName, outputPath }) => {
+      try {
+        const { name, client } = instanceClient(clients, instance);
+        let collections: SchemaCollection[];
+        if (collection) {
+          const single = await client.read(() => client.pb.collections.getOne(collection));
+          // SAFETY: SDK collection model matches SchemaCollection JSON shape.
+          collections = [single as unknown as SchemaCollection];
+        } else {
+          const all = await client.read(() => client.pb.collections.getFullList({ sort: "name" }));
+          collections = (all as unknown as SchemaCollection[]).filter(
+            (item) => item.system !== true && !item.name.startsWith("_"),
+          );
+        }
+
+        const source = generateGoMigration(collections, {
+          packageName,
+          singleCollection: Boolean(collection),
+        });
+
+        if (outputPath) {
+          const existing = await readIfExists(await resolveInside(config, outputPath));
+          return await writeDevFile(
+            config,
+            name,
+            "pb_go_migration_generate",
+            { instance: name, collection: collection ?? null, packageName, outputPath },
+            outputPath,
+            source,
+            isGeneratedHeader(existing),
+          );
+        }
+
+        const timestamp = Math.floor(Date.now() / 1000);
+        const suffix = collection ? collection.replace(/[^A-Za-z0-9_-]+/g, "_") : "collections";
+        return toolResult(`PocketBase Go migration (instance "${name}")`, {
+          filename: `${timestamp}_${suffix}.go`,
+          packageName,
+          collectionCount: collections.length,
           source,
         });
       } catch (error) {
