@@ -249,6 +249,10 @@ export function assertRecordFileSize(size: number, operation: "Import" | "Export
 
 async function readImportFile(config: AppConfig, path: string): Promise<{ resolved: string; source: string }> {
   const { resolved, size } = await sourceFile(await dataRoot(config), path);
+  const lower = resolved.toLowerCase();
+  if (!lower.endsWith(".json") && !lower.endsWith(".csv")) {
+    throw new Error("Import files must use a .json or .csv extension.");
+  }
   assertRecordFileSize(size, "Import");
   return { resolved, source: await readFile(resolved, "utf8") };
 }
@@ -372,13 +376,25 @@ export function registerRecordWriteTools(
         const { name, client } = instanceClient(clients, instance);
         const resolved = await writableCollection(client, collection);
         const file = await readImportFile(config, sourcePath);
-        const inferredFormat = format ?? (file.resolved.toLowerCase().endsWith(".csv") ? "csv" : "json");
+        const lowerResolved = file.resolved.toLowerCase();
+        const inferredFormat = format ?? (lowerResolved.endsWith(".csv") ? "csv" : "json");
+        if (
+          (inferredFormat === "csv" && !lowerResolved.endsWith(".csv")) ||
+          (inferredFormat === "json" && !lowerResolved.endsWith(".json"))
+        ) {
+          throw new Error(`Import format "${inferredFormat}" does not match the file extension.`);
+        }
         let rows: Record<string, unknown>[];
         if (inferredFormat === "csv") {
           // SAFETY: SDK fields are plain JSON with name and type.
           rows = parseCsvRows(file.source, resolved.fields as unknown as CsvField[]);
         } else {
-          const parsed: unknown = JSON.parse(file.source);
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(file.source);
+          } catch {
+            throw new Error("Import file contains invalid JSON.");
+          }
           if (!Array.isArray(parsed) ||
               !parsed.every((row) => row && typeof row === "object" && !Array.isArray(row))) {
             throw new Error("JSON import must contain an array of record objects.");

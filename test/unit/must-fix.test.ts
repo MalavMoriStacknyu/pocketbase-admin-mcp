@@ -848,4 +848,30 @@ describe("audit regressions", () => {
     expect(recordEmailPreview.error).toBe(false);
     expect(recordEmailPreview.data.confirm_token).toBeTypeOf("string");
   });
+
+  it("restricts pb_records_import to .json/.csv and does not echo invalid JSON file contents", async () => {
+    const { writeFile } = await import("node:fs/promises");
+    const dataDir = await mkdtemp(join(stateDir, "f10-import-"));
+    await writeFile(join(dataDir, ".env"), 'SECRET_KEY="top-secret"\n');
+    await writeFile(join(dataDir, "bad.json"), 'SECRET_KEY="do-not-echo"');
+    const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_DATA_DIR: dataDir });
+
+    const envImport = await call("pb_records_import", {
+      collection: "posts",
+      sourcePath: ".env",
+      format: "csv",
+    });
+    expect(envImport.error).toBe(true);
+    expect(envImport.text).toContain(".json or .csv");
+    expect(envImport.text).not.toContain("top-secret");
+
+    const badJsonImport = await call("pb_records_import", {
+      collection: "posts",
+      sourcePath: "bad.json",
+    });
+    expect(badJsonImport.error).toBe(true);
+    expect(badJsonImport.text).toContain("invalid JSON");
+    expect(badJsonImport.text).not.toContain("SECRET_KEY");
+    expect(badJsonImport.text).not.toContain("do-not-echo");
+  });
 });
