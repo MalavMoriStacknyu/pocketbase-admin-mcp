@@ -308,6 +308,10 @@ function csvValue(value: unknown): string {
   if (typeof value === "string") text = value;
   else if (value === null || value === undefined) text = "";
   else text = JSON.stringify(value);
+  // Neutralize spreadsheet formula injection while keeping numeric columns round-trippable.
+  if (typeof value !== "number" && /^[=+\-@\t\r]/.test(text)) {
+    text = `'${text}`;
+  }
   return /[",\r\n]/.test(text) ? `"${text.replaceAll("\"", "\"\"")}"` : text;
 }
 

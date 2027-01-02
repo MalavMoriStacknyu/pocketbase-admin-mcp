@@ -32,4 +32,38 @@ describe("record import/export helpers", () => {
       .toThrow("10 MB");
     expect(() => assertRecordFileSize(10 * 1024 * 1024, "Export")).not.toThrow();
   });
+
+  it("neutralizes spreadsheet formula prefixes in strings while keeping negative numbers round-trippable", () => {
+    const csv = serializeCsvRows([
+      {
+        eq: '=HYPERLINK("https://example.com","click")',
+        plus: "+cmd",
+        minus: "-cmd",
+        at: "@SUM(1,2)",
+        tab: "\t=1",
+        cr: "\r=1",
+        amount: -42,
+      },
+    ]);
+    const lines = csv.split("\r\n");
+    expect(lines[1]).toContain("'=HYPERLINK(");
+    expect(lines[1]).toContain("'+cmd");
+    expect(lines[1]).toContain("'-cmd");
+    expect(lines[1]).toContain("'@SUM(1,2)");
+    expect(lines[1]).toContain("'\t=1");
+    expect(lines[1]).toContain("'\r=1");
+
+    const parsed = parseCsvRows(csv, [{ name: "amount", type: "number" }]);
+    expect(parsed).toEqual([
+      {
+        eq: '\'=HYPERLINK("https://example.com","click")',
+        plus: "'+cmd",
+        minus: "'-cmd",
+        at: "'@SUM(1,2)",
+        tab: "'\t=1",
+        cr: "'\r=1",
+        amount: -42,
+      },
+    ]);
+  });
 });
