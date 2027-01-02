@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { AppConfig } from "../config.js";
 import { PocketBaseClient } from "../pb/client.js";
 import { appendAudit } from "../safety/audit.js";
-import { assertNotReserved, isWithin } from "../util/paths.js";
+import { assertNotReserved, hasReservedSegment, isWithin } from "../util/paths.js";
 import { toolResult } from "../util/output.js";
 
 export const readAnnotations = {
@@ -87,13 +87,14 @@ export async function auditedWrite(
 
 /** Resolves an existing regular file that must live inside `root` (a realpath). */
 export async function sourceFile(root: string, path: string) {
+  const reservedMessage =
+    "Source path must not read from PocketBase reserved directories (pb_hooks, pb_migrations, pb_data).";
+  if (hasReservedSegment(root)) {
+    throw new Error(reservedMessage);
+  }
   const resolved = await realpath(isAbsolute(path) ? path : resolve(root, path));
   if (!isWithin(root, resolved)) throw new Error("Source path must resolve inside PB_MCP_DATA_DIR.");
-  assertNotReserved(
-    root,
-    resolved,
-    "Source path must not read from PocketBase reserved directories (pb_hooks, pb_migrations, pb_data).",
-  );
+  assertNotReserved(root, resolved, reservedMessage);
   const info = await stat(resolved);
   if (!info.isFile()) throw new Error("Source path is not a regular file.");
   return { resolved, size: info.size };

@@ -78,4 +78,14 @@ describe("delete confirmation tokens", () => {
       preview,
     )).rejects.toThrow("Invalid confirmation token");
   });
+
+  it("ignores undefined object properties consistently with JSON serialization", async () => {
+    const stateDir = stateDirectory();
+    const secret = "confirmation-secret-for-tests-123456";
+    const preview = { ok: true };
+    const token = createConfirmation(secret, "default", "update", { id: "1", extra: undefined }, preview);
+    await expect(
+      consumeConfirmation(stateDir, secret, token, "default", "update", { id: "1" }, preview),
+    ).resolves.toBeUndefined();
+  });
 });

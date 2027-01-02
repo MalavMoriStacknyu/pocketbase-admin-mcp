@@ -4,9 +4,17 @@ import { mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const RESERVED_PB_DIRS = new Set(["pb_hooks", "pb_migrations", "pb_data"]);
+const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
+
+export function normalizePathKey(targetPath: string): string {
+  const normalized = resolve(targetPath);
+  return CASE_INSENSITIVE_FS ? normalized.toLowerCase() : normalized;
+}
 
 export function isWithin(root: string, candidate: string): boolean {
-  return candidate === root || candidate.startsWith(`${root}${sep}`);
+  const left = CASE_INSENSITIVE_FS ? root.toLowerCase() : root;
+  const right = CASE_INSENSITIVE_FS ? candidate.toLowerCase() : candidate;
+  return right === left || right.startsWith(`${left}${sep}`);
 }
 
 export function assertNotReserved(root: string, resolved: string, message: string): void {
@@ -17,7 +25,7 @@ export function assertNotReserved(root: string, resolved: string, message: strin
   }
 }
 
-function hasReservedSegment(targetPath: string): boolean {
+export function hasReservedSegment(targetPath: string): boolean {
   return targetPath
     .split(/[\\/]/)
     .some((segment) => RESERVED_PB_DIRS.has(segment.toLowerCase()));
@@ -82,6 +90,9 @@ export async function prepareWritePath(
   const allowReserved = options?.allowReserved ?? false;
   const reservedMessage =
     options?.reservedMessage ?? "Path must not target PocketBase reserved directories (pb_hooks, pb_migrations, pb_data).";
+  if (hasReservedSegment(root)) {
+    throw new Error(reservedMessage);
+  }
   if (!allowReserved) {
     assertNotReserved(root, resolved, reservedMessage);
   }
@@ -102,10 +113,11 @@ export async function prepareWritePath(
   await mkdir(dirname(resolved), { recursive: true });
   const realDir = await realpath(dirname(resolved));
   if (!isWithin(root, realDir)) throw new Error(message);
+  const canonical = join(realDir, basename(resolved));
   if (!allowReserved) {
-    assertNotReserved(root, join(realDir, basename(resolved)), reservedMessage);
+    assertNotReserved(root, canonical, reservedMessage);
   }
-  return resolved;
+  return canonical;
 }
 
 // Streams into a path from prepareWritePath. A failed write leaves no partial or truncated file.

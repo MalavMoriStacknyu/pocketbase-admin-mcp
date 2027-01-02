@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as z from "zod/v4";
-import { assertSafeDataDir } from "./util/paths.js";
+import { assertSafeDataDir, normalizePathKey } from "./util/paths.js";
 
 export const modes = ["readonly", "write", "admin"] as const;
 export const toolsets = [
@@ -278,15 +278,16 @@ export function loadConfig(
   }
 
   const explicitDirs = new Set<string>();
-  if (dataDir) explicitDirs.add(dataDir);
+  if (dataDir) explicitDirs.add(normalizePathKey(dataDir));
   for (const [name, instance] of Object.entries(instances)) {
     if (!instance.dataDir) continue;
-    if (explicitDirs.has(instance.dataDir)) {
+    const key = normalizePathKey(instance.dataDir);
+    if (explicitDirs.has(key)) {
       throw new Error(
         `Instance "${name}" dataDir (${instance.dataDir}) must not duplicate another instance's dataDir or PB_MCP_DATA_DIR.`,
       );
     }
-    explicitDirs.add(instance.dataDir);
+    explicitDirs.add(key);
   }
 
   // A model can confirm its own deletes, so writing to a remote server is an explicit choice.

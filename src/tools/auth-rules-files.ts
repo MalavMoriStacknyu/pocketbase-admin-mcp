@@ -897,12 +897,14 @@ export function registerAuthRulesFileTools(
               publicWriteRules: broadWriteRule(record),
               publicListRule: isPublicOrUnauthenticatedRule(record.listRule),
               publicViewRule: isPublicOrUnauthenticatedRule(record.viewRule),
+              publicManageRule: isPublicOrUnauthenticatedRule(record.manageRule),
               authCollection: collection.type === "auth",
             };
           }).filter((finding) =>
             finding.publicWriteRules.length > 0 ||
             finding.publicListRule ||
             finding.publicViewRule ||
+            finding.publicManageRule ||
             finding.authCollection);
           return toolResult(`Rules audit (instance "${name}")`, findings);
         } catch (error) {

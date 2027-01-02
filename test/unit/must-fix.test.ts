@@ -705,8 +705,32 @@ describe("audit regressions", () => {
           publicWriteRules: ["createRule"],
           publicListRule: true,
           publicViewRule: true,
+          publicManageRule: false,
           authCollection: false,
         },
+      ]);
+
+      mockCollections = [
+        {
+          id: "u_bad",
+          name: "members",
+          type: "auth",
+          listRule: "@request.auth.id != ''",
+          viewRule: "@request.auth.id != ''",
+          createRule: null,
+          updateRule: "@request.auth.id = id",
+          deleteRule: null,
+          manageRule: "",
+        },
+      ];
+      const manageAudit = await call("pb_rules_audit", {});
+      expect(manageAudit.error).toBe(false);
+      expect(manageAudit.data).toEqual([
+        expect.objectContaining({
+          collection: "members",
+          publicManageRule: true,
+          authCollection: true,
+        }),
       ]);
     } finally {
       mockCollections = [];
