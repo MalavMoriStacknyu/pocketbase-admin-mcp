@@ -15,6 +15,7 @@ import {
   instanceClient,
   instanceDataRoot,
   readAnnotations,
+  safeDownloadStream,
   sourceFile,
   toolError,
   writeAnnotations,
@@ -586,9 +587,8 @@ export function registerAdminTools(
         }
         const token = await client.read(() => client.pb.files.getToken());
         const url = client.pb.backups.getDownloadURL(token, key);
-        const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
-        if (!response.ok) throw new Error(`PocketBase backup download returned HTTP ${response.status}.`);
-        await writeContents(resolved, response.body ?? new Uint8Array(), overwrite);
+        const stream = await safeDownloadStream(url, client.config.url, "backup");
+        await writeContents(resolved, stream, overwrite);
         return toolResult(`Backup downloaded (instance "${name}")`, { key, path: await realpath(resolved) });
       } catch (error) {
         return toolError(errorMessage(error));

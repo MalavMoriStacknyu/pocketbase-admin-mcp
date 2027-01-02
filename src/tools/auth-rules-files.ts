@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { openAsBlob } from "node:fs";
+import { existsSync, openAsBlob } from "node:fs";
 import { realpath } from "node:fs/promises";
 import PocketBase from "pocketbase";
 import * as z from "zod/v4";
@@ -19,6 +19,7 @@ import {
   instanceDataRoot,
   readAnnotations,
   requiresAuthUpdateConfirmation,
+  safeDownloadStream,
   sourceFile,
   toolError,
   writeAnnotations,
@@ -45,18 +46,6 @@ async function allowedRoot(config: AppConfig, instanceName: string): Promise<str
     instanceName,
     "PB_MCP_DATA_DIR (or instance dataDir) is required for local file upload and download.",
   );
-}
-
-async function writeAllowedFile(
-  config: AppConfig,
-  instanceName: string,
-  path: string,
-  contents: AsyncIterable<Uint8Array> | Uint8Array,
-): Promise<string> {
-  const root = await allowedRoot(config, instanceName);
-  const resolved = await prepareWritePath(root, path, "Destination must resolve inside PB_MCP_DATA_DIR.");
-  await writeContents(resolved, contents);
-  return await realpath(resolved);
 }
 
 function broadWriteRule(collection: Record<string, unknown>): string[] {
@@ -1130,15 +1119,20 @@ export function registerAuthRulesFileTools(
       async ({ instance, collection, id, filename, destinationPath, protected: protectedFile }) => {
         try {
           const { name, client } = instanceClient(clients, instance, "read");
+          const root = await allowedRoot(config, name);
+          const resolved = await prepareWritePath(root, destinationPath, "Destination must resolve inside PB_MCP_DATA_DIR.");
+          if (existsSync(resolved)) {
+            throw new Error(`Refusing to overwrite existing file "${resolved}".`);
+          }
           const record = await client.read(() =>
             client.pb.collection(collection).getOne(id));
           const token = protectedFile
             ? await client.read(() => client.pb.files.getToken())
             : undefined;
           const url = client.pb.files.getURL(record, filename, token ? { token } : undefined);
-          const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
-          if (!response.ok) throw new Error(`PocketBase file download returned HTTP ${response.status}.`);
-          const output = await writeAllowedFile(config, name, destinationPath, response.body ?? new Uint8Array());
+          const stream = await safeDownloadStream(url, client.config.url, "file");
+          await writeContents(resolved, stream);
+          const output = await realpath(resolved);
           return toolResult(`File downloaded (instance "${name}")`, { path: output, filename });
         } catch (error) {
           return toolError(errorMessage(error));

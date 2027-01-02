@@ -150,3 +150,134 @@ export function requiresAuthUpdateConfirmation(
     SENSITIVE_AUTH_UPDATE_FIELDS.has(key.toLowerCase()),
   );
 }
+
+export const DEFAULT_MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
+const MAX_DOWNLOAD_REDIRECTS = 5;
+
+function sanitizeDownloadErrorMessage(message: string): string {
+  return message.replace(/([?&]token=)[^&\s]+/gi, "$1[REDACTED]");
+}
+
+function isPrivateOrLocalIPv4(ip: string): boolean {
+  const parts = ip.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  const [a, b] = parts as [number, number, number, number];
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+function isBlockedRedirectHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized.endsWith(".local") ||
+    normalized.endsWith(".internal") ||
+    normalized === "::" ||
+    normalized === "::1"
+  ) {
+    return true;
+  }
+  if (isPrivateOrLocalIPv4(normalized)) return true;
+  if (normalized.startsWith("::ffff:")) {
+    const v4 = normalized.slice("::ffff:".length);
+    if (isPrivateOrLocalIPv4(v4)) return true;
+  }
+  return /^f[cd][0-9a-f]{2}:/i.test(normalized) || /^fe[89ab][0-9a-f]:/i.test(normalized);
+}
+
+/**
+ * Downloads a PocketBase file or backup stream with bounded redirects, SSRF host
+ * validation, token-scrubbed errors, and a maximum byte limit.
+ */
+export async function safeDownloadStream(
+  initialUrl: string,
+  instanceUrl: string,
+  label: "file" | "backup",
+  maxBytes = DEFAULT_MAX_DOWNLOAD_BYTES,
+): Promise<AsyncIterable<Uint8Array> | Uint8Array> {
+  const baseOrigin = new URL(instanceUrl).origin;
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= MAX_DOWNLOAD_REDIRECTS; hop += 1) {
+    let response: Response;
+    try {
+      response = await fetch(currentUrl, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(600_000),
+      });
+    } catch (error) {
+      throw new Error(sanitizeDownloadErrorMessage(errorMessage(error)));
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      const location = response.headers.get("location");
+      if (!location) {
+        throw new Error(`PocketBase ${label} download returned redirect HTTP ${response.status} without Location.`);
+      }
+      if (hop === MAX_DOWNLOAD_REDIRECTS) {
+        throw new Error(`PocketBase ${label} download exceeded maximum redirects.`);
+      }
+      const nextUrl = new URL(location, currentUrl);
+      const sameOrigin = nextUrl.origin === baseOrigin;
+      const safeExternalHttps = nextUrl.protocol === "https:" && !isBlockedRedirectHost(nextUrl.hostname);
+      if (!sameOrigin && !safeExternalHttps) {
+        throw new Error(
+          `PocketBase ${label} download blocked unsafe redirect to ${nextUrl.origin}.`,
+        );
+      }
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`PocketBase ${label} download returned HTTP ${response.status}.`);
+    }
+
+    const contentLengthHeader = response.headers.get("content-length");
+    if (contentLengthHeader) {
+      const expectedBytes = Number(contentLengthHeader);
+      if (Number.isFinite(expectedBytes) && expectedBytes > maxBytes) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(`PocketBase ${label} download exceeds the ${maxBytes}-byte limit.`);
+      }
+    }
+
+    if (!response.body) return new Uint8Array();
+    const reader = response.body.getReader();
+    return {
+      async *[Symbol.asyncIterator]() {
+        let total = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            total += value.byteLength;
+            if (total > maxBytes) {
+              await reader.cancel().catch(() => undefined);
+              throw new Error(`PocketBase ${label} download exceeds the ${maxBytes}-byte limit.`);
+            }
+            yield value;
+          }
+        } catch (error) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(sanitizeDownloadErrorMessage(errorMessage(error)));
+        }
+      },
+    };
+  }
+
+  throw new Error(`PocketBase ${label} download exceeded maximum redirects.`);
+}

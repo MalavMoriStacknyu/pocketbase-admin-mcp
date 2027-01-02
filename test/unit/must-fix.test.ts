@@ -28,6 +28,30 @@ beforeAll(async () => {
       : request.headers.authorization === jwt("user") ? "user" : "guest";
     seen.push(`${request.method} ${path} ${who}`);
     if (path === "/api/backups") return; // never answers
+    if (path === "/api/backups/redirect-local.zip") {
+      response.statusCode = 302;
+      response.setHeader("location", "http://127.0.0.1:9999/secret.zip");
+      response.end();
+      return;
+    }
+    if (path.startsWith("/api/files/") && path.endsWith("/redirect-meta.txt")) {
+      response.statusCode = 302;
+      response.setHeader("location", "http://169.254.169.254/latest/meta-data/");
+      response.end();
+      return;
+    }
+    if (path.startsWith("/api/files/") && path.endsWith("/redirect-same.txt")) {
+      response.statusCode = 302;
+      response.setHeader("location", "/api/files/files_col/r1/a.txt");
+      response.end();
+      return;
+    }
+    if (path.startsWith("/api/files/") && path.endsWith("/oversized.txt")) {
+      response.setHeader("content-type", "text/plain");
+      response.setHeader("content-length", String(1024));
+      response.end("x".repeat(1024));
+      return;
+    }
     if (failEmailChange && path.endsWith("/request-email-change")) {
       response.statusCode = 400;
       response.setHeader("content-type", "application/json");
@@ -1096,5 +1120,43 @@ describe("audit regressions", () => {
     expect(authUpsertPreview.error).toBe(false);
     expect(authUpsertPreview.data.confirm_token).toBeTypeOf("string");
     expect(seen.some((line) => line.startsWith("POST /api/batch"))).toBe(false);
+  });
+
+  it("blocks unsafe download redirects, bounds stream size, and scrubs token query params", async () => {
+    const { safeDownloadStream } = await import("../../src/tools/shared.js");
+    const dataDir = await mkdtemp(join(stateDir, "n5-dl-"));
+    const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_DATA_DIR: dataDir });
+
+    const metaRedirect = await call("pb_file_download", {
+      collection: "files_col",
+      id: "r1",
+      filename: "redirect-meta.txt",
+      destinationPath: "meta.txt",
+    });
+    expect(metaRedirect.error).toBe(true);
+    expect(metaRedirect.text).toContain("unsafe redirect");
+
+    const localBackupRedirect = await call("pb_backup_download", {
+      key: "redirect-local.zip",
+      destinationPath: "bad.zip",
+    });
+    expect(localBackupRedirect.error).toBe(true);
+    expect(localBackupRedirect.text).toContain("unsafe redirect");
+
+    const sameOriginRedirect = await call("pb_file_download", {
+      collection: "files_col",
+      id: "r1",
+      filename: "redirect-same.txt",
+      destinationPath: "ok-redirect.txt",
+    });
+    expect(sameOriginRedirect.error).toBe(false);
+
+    await expect(
+      safeDownloadStream(`${url}/api/files/files_col/r1/oversized.txt?token=super-secret-tok`, url, "file", 100),
+    ).rejects.toThrow(/100-byte limit/);
+
+    await expect(
+      safeDownloadStream(`http://127.0.0.1:1/bad?token=super-secret-tok`, url, "file"),
+    ).rejects.not.toThrow(/super-secret-tok/);
   });
 });
