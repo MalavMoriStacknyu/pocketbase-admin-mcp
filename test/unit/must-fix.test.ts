@@ -60,6 +60,7 @@ beforeAll(async () => {
     }
     const name = path.split("/")[3]!;
     const body = path.endsWith("_superusers/auth-with-password") ? { token: jwt("admin"), record: {} }
+      : path.endsWith("/request-otp") ? { otpId: "otp_123456789" }
       : path.endsWith("auth-with-otp") || path.includes("/impersonate/") ? { token: jwt("user"), record: {} }
       : path === "/api/files/token" ? { token: "superuser-file-token" }
       : path === "/api/settings" ? { batch: { enabled: true, maxRequests: 50 } }
@@ -1182,5 +1183,39 @@ describe("audit regressions", () => {
     await expect(
       safeDownloadStream(`http://127.0.0.1:1/bad?token=super-secret-tok`, url, "file"),
     ).rejects.not.toThrow(/super-secret-tok/);
+  });
+
+  it("returns otpId from pb_user_request_otp while still redacting otpId in audit logs", async () => {
+    const otpStateDir = await mkdtemp(join(tmpdir(), "pb-mcp-otp-audit-"));
+    try {
+      const call = await connect({ PB_TOKEN: jwt("admin"), PB_MCP_STATE_DIR: otpStateDir });
+      const requested = await call("pb_user_request_otp", {
+        collection: "users",
+        email: "user@example.invalid",
+      });
+      expect(requested.error).toBe(false);
+      expect(requested.data).toEqual({ otpId: "otp_123456789" });
+
+      const authArgs = {
+        collection: "users",
+        otpId: requested.data.otpId,
+        password: "emailed-otp-password",
+      };
+      const preview = await call("pb_user_auth_otp", authArgs);
+      expect(preview.error).toBe(false);
+      const authed = await call("pb_user_auth_otp", {
+        ...authArgs,
+        confirm_token: preview.data.confirm_token,
+      });
+      expect(authed.error).toBe(false);
+      expect(authed.data).toMatchObject({ authenticated: true, credentialReturned: false });
+
+      const { readFile } = await import("node:fs/promises");
+      const auditText = await readFile(join(otpStateDir, "audit.jsonl"), "utf8");
+      expect(auditText).not.toContain("otp_123456789");
+      expect(auditText).not.toContain("emailed-otp-password");
+    } finally {
+      await rm(otpStateDir, { recursive: true, force: true });
+    }
   });
 });

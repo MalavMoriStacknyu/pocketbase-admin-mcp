@@ -64,6 +64,7 @@ export async function auditedWrite(
   tool: string,
   args: unknown,
   operation: () => Promise<unknown>,
+  options?: { preserveKeys?: ReadonlySet<string> },
 ) {
   let result: unknown;
   try {
@@ -82,7 +83,7 @@ export async function auditedWrite(
   } catch (error) {
     return toolError(`The operation succeeded, but its audit entry could not be saved: ${errorMessage(error)}`);
   }
-  return toolResult(`${tool} succeeded (instance "${instance}")`, result);
+  return toolResult(`${tool} succeeded (instance "${instance}")`, result, options);
 }
 
 /** Resolves an existing regular file that must live inside `root` (a realpath). */

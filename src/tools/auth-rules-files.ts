@@ -491,6 +491,8 @@ export function registerAuthRulesFileTools(
             "pb_user_request_otp",
             { collection: resolved.name, email },
             () => client.pb.collection(resolved.name).requestOTP(email),
+            // Caller needs otpId for pb_user_auth_otp; the OTP password itself is only emailed.
+            { preserveKeys: new Set(["otpId"]) },
           );
         } catch (error) {
           return toolError(errorMessage(error));

@@ -33,15 +33,20 @@ const optionKeys = new Set([
   "verificationToken", "fileToken", "resetPasswordTemplate",
 ]);
 
-export function redactSecrets(value: unknown): unknown {
+export function redactSecrets(
+  value: unknown,
+  options?: { preserveKeys?: ReadonlySet<string> },
+): unknown {
   if (Array.isArray(value)) {
-    return value.map(redactSecrets);
+    return value.map((item) => redactSecrets(item, options));
   }
   if (value && typeof value === "object") {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        isSecretKey(key) && !(optionKeys.has(key) && isRecord(item)) ? "[REDACTED]" : redactSecrets(item),
+        !options?.preserveKeys?.has(key) && isSecretKey(key) && !(optionKeys.has(key) && isRecord(item))
+          ? "[REDACTED]"
+          : redactSecrets(item, options),
       ]),
     );
   }
@@ -93,8 +98,12 @@ function resultSize(result: ReturnType<typeof createResult>): number {
   return serializedSize(result.structuredContent) + result.content[0].text.length;
 }
 
-export function toolResult(summary: string, value: unknown) {
-  const data = redactSecrets(value);
+export function toolResult(
+  summary: string,
+  value: unknown,
+  options?: { preserveKeys?: ReadonlySet<string> },
+) {
+  const data = redactSecrets(value, options);
   const complete = createResult(summary, data, null);
   if (resultSize(complete) <= maxResponseChars) {
     return complete;
